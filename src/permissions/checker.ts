@@ -1,7 +1,6 @@
 // src/permissions/checker.ts
 // Main permission checking logic
 
-import { resolve } from "node:path";
 import { getCurrentAgentId } from "@/agent/context";
 import { resolveUnattendedApproval } from "@/cron/unattended-approval";
 import { runPermissionRequestHooks } from "@/hooks";
@@ -18,6 +17,10 @@ import {
 import type { ModContext } from "@/mods/types";
 import { getRuntimeContext } from "@/runtime-context";
 import type { PermissionModeState } from "@/tools/permission-mode-state";
+import {
+  getAllowedShellPathRoots,
+  isWithinAllowedDirectories,
+} from "./allowed-paths";
 import {
   canonicalToolName,
   isShellToolName,
@@ -678,50 +681,6 @@ function checkPermissionForEngine(
     },
     trace,
   };
-}
-
-/**
- * Check if file path is within allowed directories
- * (working directory + additionalDirectories)
- */
-function isWithinAllowedDirectories(
-  filePath: string,
-  permissions: PermissionRules,
-  workingDirectory: string,
-): boolean {
-  const absolutePath = resolve(workingDirectory, filePath);
-
-  // Check if within working directory
-  if (absolutePath.startsWith(workingDirectory)) {
-    return true;
-  }
-
-  // Check additionalDirectories
-  if (permissions.additionalDirectories) {
-    for (const dir of permissions.additionalDirectories) {
-      const resolvedDir = resolve(workingDirectory, dir);
-      if (absolutePath.startsWith(resolvedDir)) {
-        return true;
-      }
-    }
-  }
-
-  return false;
-}
-
-function getAllowedShellPathRoots(
-  permissions: PermissionRules,
-  workingDirectory: string,
-): string[] {
-  const roots = [workingDirectory];
-
-  if (permissions.additionalDirectories) {
-    for (const dir of permissions.additionalDirectories) {
-      roots.push(resolve(workingDirectory, dir));
-    }
-  }
-
-  return roots;
 }
 
 /**

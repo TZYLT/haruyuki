@@ -1,0 +1,285 @@
+import type WebSocket from "ws";
+import type { Backend } from "@/backend";
+import { getBackend } from "@/backend";
+import { LocalBackend } from "@/backend/local/local-backend";
+import type {
+  LocalTopicMarker,
+  TopicBlock,
+} from "@/backend/local/topic-compaction";
+import type { ConversationListRow } from "@/types/conversation-provenance";
+import type {
+  TopicBlockWire,
+  TopicListCommand,
+  TopicListResponseMessage,
+  TopicMarkerWire,
+} from "@/types/topic-protocol";
+import { getErrorMessage } from "@/utils/error";
+import { isHiddenConversationAnnotation } from "@/websocket/listener/hidden-conversation-guard";
+import { isTopicListCommand } from "@/websocket/listener/topic-protocol-inbound";
+import type { RunDetachedListenerTask, SafeSocketSend } from "./types";
+
+/**
+ * P-07/P-08 · topic list and topic mark over the app-server protocol (M1).
+ *
+ * The two commands exist because a desktop client cannot read a transcript the
+ * way the TUI does. Both are local-backend only, and both stand in front of one
+ * trap: `LocalBackend.listTopics` reaches `LocalStore.listLocalMessages`, which
+ * calls `ensureConversation` — so a *read* on an unknown id would create the
+ * conversation. Every entry point here therefore runs the existence gate first
+ * and never lets an unconfirmed id reach a topic read or write.
+ */
+export type TopicsProtocolCommandContext = {
+  socket: WebSocket;
+  safeSocketSend: SafeSocketSend;
+  runDetachedListenerTask: RunDetachedListenerTask;
+};
+
+/** What a non-local backend answers: the topic store is local-only. */
+export const TOPICS_LOCAL_BACKEND_REQUIRED_TEXT =
+  "not_supported: topic_list/topic_mark require the local backend";
+
+/** The existence gate refused: the id names no conversation this backend holds. */
+export const TOPIC_CONVERSATION_NOT_FOUND_TEXT =
+  "not_found: no conversation with that id exists; nothing was read or written";
+
+/**
+ * The existence gate could not answer (the backend list failed).
+ *
+ * Deliberately not `not_found`: the two are different facts, and refusing here
+ * is what keeps an unanswerable lookup from becoming a created conversation.
+ */
+export const TOPIC_CONVERSATION_UNVERIFIED_TEXT =
+  "not_available: the conversation could not be verified, so no topic list was produced";
+
+/** Upper bound on the list page the existence gate narrows with `summary_search`. */
+const TOPIC_CONVERSATION_LOOKUP_LIMIT = 100;
+
+type TopicsResponder = (payload: unknown) => boolean;
+
+/**
+ * What the existence gate found.
+ *
+ * A discriminated result rather than a boolean or an exception: `missing` (the
+ * id is unknown) and `unavailable` (the backend could not answer) lead to
+ * different wire errors, and the write path must be able to refuse both without
+ * mistaking either for "found, and therefore writable".
+ */
+export type TopicConversationAccess =
+  | { status: "found"; hidden: boolean; agentId: string | undefined }
+  | { status: "missing" }
+  | { status: "unavailable"; reason: string };
+
+function listPageItems(page: unknown): ConversationListRow[] {
+  if (Array.isArray(page)) return page as ConversationListRow[];
+  const candidate = page as {
+    getPaginatedItems?: () => ConversationListRow[];
+  } | null;
+  return typeof candidate?.getPaginatedItems === "function"
+    ? candidate.getPaginatedItems()
+    : [];
+}
+
+/**
+ * The one place the read path reads the `hidden` annotation.
+ *
+ * Kept as its own function so the decision is a named seam rather than an inline
+ * field read. The write path must NOT simply reuse this: the annotation alone is
+ * fail-open for a caller that intends to write (R13), so `topic_mark` wraps the
+ * gate itself and refuses unless the conversation was positively resolved.
+ */
+export function topicConversationHidden(row: unknown): boolean {
+  return isHiddenConversationAnnotation(row);
+}
+
+/**
+ * The existence gate: one non-creating list, then an exact id match.
+ *
+ * `listConversations` never creates (unlike `retrieveConversation` on the local
+ * backend), which is why it is the lookup here. Cost: the local store answers
+ * from its resident records after one directory scan, but it re-reads each
+ * resident `conversation.json` to notice external writes, so the price is
+ * "one stat+read per conversation, once per command" — acceptable for a command
+ * a client issues when a panel opens or refreshes, and the reason the route
+ * documents "no high-frequency polling".
+ *
+ * `"default"` is answered without a query: `listLocalConversations` filters that
+ * id out on purpose (`id !== "default"`), and every agent owns its `default`
+ * conversation from `createAgent`, so it is never an orphan id whose creation
+ * the gate exists to prevent.
+ */
+export async function resolveTopicConversationAccess(
+  backend: Pick<Backend, "listConversations">,
+  conversationId: string,
+  agentId?: string,
+): Promise<TopicConversationAccess> {
+  if (conversationId === "default") {
+    return { status: "found", hidden: false, agentId };
+  }
+  let rows: ConversationListRow[];
+  try {
+    const page = await backend.listConversations({
+      summary_search: conversationId,
+      include_hidden: true,
+      limit: TOPIC_CONVERSATION_LOOKUP_LIMIT,
+    });
+    rows = listPageItems(page);
+  } catch (error) {
+    return { status: "unavailable", reason: getErrorMessage(error) };
+  }
+  const row = rows.find((candidate) => candidate.id === conversationId);
+  if (!row) return { status: "missing" };
+  // An agent-free conversation reports `agent_id: null`; leaving it undefined
+  // lets the backend resolve its own execution agent instead of guessing one.
+  const ownedAgentId =
+    typeof row.agent_id === "string" && row.agent_id.length > 0
+      ? row.agent_id
+      : undefined;
+  return {
+    status: "found",
+    hidden: topicConversationHidden(row),
+    agentId: agentId ?? ownedAgentId,
+  };
+}
+
+/**
+ * One marker, projected for the wire.
+ *
+ * B-06b owns the boundary semantics of this projection and the block one below;
+ * this mapping only renames fields so the list has a stable wire shape.
+ */
+export function toTopicMarkerWire(
+  marker: LocalTopicMarker,
+  anchorIndex: number | null,
+): TopicMarkerWire {
+  return {
+    id: marker.id,
+    title: marker.title,
+    created_by: marker.createdBy,
+    anchor_message_id: marker.anchorMessageId,
+    anchor_index: anchorIndex,
+    created_at: marker.createdAt,
+    ...(marker.summary === undefined ? {} : { summary: marker.summary }),
+  };
+}
+
+/** One block, projected for the wire. B-06b owns its boundary semantics. */
+export function toTopicBlockWire(block: TopicBlock): TopicBlockWire {
+  return {
+    index: block.index,
+    title: block.title,
+    marker_id: block.markerId,
+    created_by: block.createdBy,
+    ...(block.summary === undefined ? {} : { summary: block.summary }),
+    ...(block.compaction === true ? { compaction: true } : {}),
+    anchor_message_id: block.anchorMessageId,
+    ...(block.taggedAt === undefined ? {} : { tagged_at: block.taggedAt }),
+    absorbed_titles: [...block.absorbedTitles],
+    boundary_message_id: block.boundaryMessageId,
+    start_index: block.startIndex,
+    end_index: block.endIndex,
+    rewind_turns: block.rewindTurns,
+    start_marker_anchor_message_id: block.startMarkerAnchorMessageId,
+    message_count: block.messageCount,
+    tokens: block.tokens,
+    starts_at: block.startsAt,
+    sparse: block.sparse,
+  };
+}
+
+/** The refusal shape; every field a success carries is still present. */
+function failure(
+  command: TopicListCommand,
+  error: string,
+): TopicListResponseMessage {
+  return {
+    type: "topic_list_response",
+    request_id: command.request_id,
+    success: false,
+    conversation_id: command.conversation_id,
+    markers: [],
+    blocks: [],
+    context_message_count: 0,
+    error,
+  };
+}
+
+/**
+ * `topic_list`: local check → existence gate → hidden is read-only, not refused
+ * → `listTopics` → projection.
+ *
+ * A hidden conversation is *readable*: the protocol's read/write split lets a
+ * client list a reflection or dream session's topics; only `topic_mark` refuses
+ * one. The gate therefore records `hidden` and never rejects on it here.
+ *
+ * Compaction-only derived values (`retention_cap_tokens`, `suggested_block_index`,
+ * `context_window`) are intentionally not forwarded: they are picker inputs, and
+ * sending them would pin the compaction plan into a list response.
+ */
+export async function respondTopicList(
+  command: TopicListCommand,
+  backend: Backend,
+  send: TopicsResponder,
+): Promise<void> {
+  if (!(backend instanceof LocalBackend)) {
+    send(failure(command, TOPICS_LOCAL_BACKEND_REQUIRED_TEXT));
+    return;
+  }
+  const access = await resolveTopicConversationAccess(
+    backend,
+    command.conversation_id,
+    command.agent_id,
+  );
+  if (access.status === "missing") {
+    send(failure(command, TOPIC_CONVERSATION_NOT_FOUND_TEXT));
+    return;
+  }
+  if (access.status === "unavailable") {
+    send(failure(command, TOPIC_CONVERSATION_UNVERIFIED_TEXT));
+    return;
+  }
+  try {
+    const list = backend.listTopics(command.conversation_id, access.agentId);
+    const markers = list.markers.map((view) =>
+      toTopicMarkerWire(view.marker, view.anchorIndex),
+    );
+    send({
+      type: "topic_list_response",
+      request_id: command.request_id,
+      success: true,
+      conversation_id: command.conversation_id,
+      markers,
+      blocks: list.blocks.map(toTopicBlockWire),
+      context_message_count: list.contextMessageCount,
+    } satisfies TopicListResponseMessage);
+  } catch (error) {
+    send(failure(command, getErrorMessage(error)));
+  }
+}
+
+/**
+ * Family dispatcher.
+ *
+ * `topic_mark` (P-08, B-07a) belongs in the same switch: it reuses this
+ * module's gate and refuses a hidden or unverified conversation before it
+ * reaches `markTopic`. Wiring into `message-router.ts` is B-08's job.
+ */
+export function handleTopicsProtocolCommand(
+  parsed: unknown,
+  context: TopicsProtocolCommandContext,
+): boolean {
+  const { socket, safeSocketSend, runDetachedListenerTask } = context;
+  if (!isTopicListCommand(parsed)) return false;
+
+  const command = parsed;
+  runDetachedListenerTask("topics_protocol_command", async () => {
+    const send: TopicsResponder = (payload) =>
+      safeSocketSend(
+        socket,
+        payload,
+        "listener_topics_send_failed",
+        "listener_topics_protocol",
+      );
+    await respondTopicList(command, getBackend(), send);
+  });
+  return true;
+}

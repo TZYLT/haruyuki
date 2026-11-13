@@ -9,6 +9,7 @@ import {
   isFileToolName,
   toolNameForPermissionCheck,
 } from "./canonical";
+import { isPathWithin } from "./path-boundary";
 import {
   isReadOnlyShellCommand,
   SAFE_GH_COMMANDS,
@@ -72,30 +73,16 @@ function relativePathForContext(basePath: string, targetPath: string): string {
     : relative(basePath, targetPath);
 }
 
+/**
+ * Containment test for the approval-text rules below. Delegates to the shared
+ * `path-boundary` comparator so a recommendation cannot disagree with the
+ * decision `checker.ts` already made about the same path (A-01: one rule, one
+ * place). The path flavour follows the inputs, as before: Windows-shaped
+ * strings are compared with win32 rules even on a POSIX host.
+ */
 function isPathWithinDirectory(path: string, directory: string): boolean {
   const windows = isWindowsPath(path) || isWindowsPath(directory);
-  const normalizedPath = normalizeOsPath(path);
-  const normalizedDirectory = normalizeOsPath(directory);
-
-  const relativePath = normalizeOsPath(
-    windows
-      ? win32.relative(
-          normalizedDirectory.toLowerCase(),
-          normalizedPath.toLowerCase(),
-        )
-      : relativePathForContext(normalizedDirectory, normalizedPath),
-  );
-
-  if (relativePath === "") {
-    return true;
-  }
-
-  return (
-    !relativePath.startsWith("../") &&
-    relativePath !== ".." &&
-    !relativePath.startsWith("/") &&
-    !/^[a-zA-Z]:\//.test(relativePath)
-  );
+  return isPathWithin(path, directory, windows ? "win32" : "posix");
 }
 
 function dirnameForContext(path: string): string {

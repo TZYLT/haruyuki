@@ -572,8 +572,7 @@ function isSafeEnvInvocation(
     }
 
     if (parseScopedAssignmentToken(token)) {
-      index += 1;
-      continue;
+      return false;
     }
 
     return isReadOnlyShellCommand(tokens.slice(index).join(" "), options);

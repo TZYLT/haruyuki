@@ -103,7 +103,7 @@ to that end.
 
 ## 3. Install
 
-Requirements: **Bun ≥ 1.3.2** (to build) and **Node ≥ 22.19** (to run the built artifact).
+Requirements: **Bun ≥ 1.3.2** (to build) and **Node ^22.23.4 || ^24.22.1 || ^26.12.1** (to run the built artifact).
 
 ### Option 1 — build from source
 

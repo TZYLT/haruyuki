@@ -1,0 +1,112 @@
+/**
+ * P-07 · topic listing/marking over the app-server protocol.
+ *
+ * A topic marker is conversation metadata: `topic_list` reads it and
+ * `topic_mark` appends one. Both exist because the TUI reads the transcript
+ * directly while a desktop client cannot, so the two need one wire shape that
+ * agrees with `LocalBackend.listTopics`.
+ *
+ * Every field is snake_case on the wire. The wire `created_by` union is spelled
+ * out rather than imported from the backend's `LocalTopicCreatedBy`: this module
+ * is part of the contract downstream clients compile against, so it must not
+ * depend on a backend-local type.
+ */
+
+/** Who wrote a marker. Mirrors the transcript row's `createdBy`. */
+export type TopicCreatedByWire = "agent" | "user" | "summarizer";
+
+/**
+ * One marker, projected for a client.
+ *
+ * `anchor_index` is the marker's *context position*: its index in the in-context
+ * message list, or `null` once compaction moved the anchor out of the context
+ * (a `/topics --all` row). `anchor_message_id` is the id of the message the
+ * marker was written against, and it is a different thing from
+ * `TopicBlockWire.boundary_message_id` — the marker names where a topic *ended*
+ * being written; the block boundary is the first message the topic *starts* at.
+ */
+export interface TopicMarkerWire {
+  id: string;
+  title: string;
+  created_by: TopicCreatedByWire;
+  /** `null` for a marker written into an empty context (nothing to anchor to). */
+  anchor_message_id: string | null;
+  /** Index into the in-context list; `null` when the anchor is no longer held. */
+  anchor_index: number | null;
+  /** When the marker was written, not when its content starts. */
+  created_at: string;
+  /** F-04's per-topic section, when the marker carries one. */
+  summary?: string;
+}
+
+/**
+ * One topic block: the region between two effective boundaries.
+ *
+ * Boundaries are decided by `listTopicBlocks` (rewind turns, clamped markers,
+ * absorbed titles). The wire only carries them, so a client never recomputes a
+ * cut point the backend already decided.
+ */
+export interface TopicBlockWire {
+  /** 1-based, oldest to newest. */
+  index: number;
+  /** The topic the block belongs to; `null` for the trailing open topic. */
+  title: string | null;
+  marker_id: string | null;
+  created_by: TopicCreatedByWire | null;
+  summary?: string;
+  /** The block starts at a compaction summary rather than written messages. */
+  compaction?: true;
+  /** Anchor of the marker that *ended* the block (display only). */
+  anchor_message_id: string | null;
+  /** When that marker was written; absent on the trailing block. */
+  tagged_at?: string;
+  /** Titles of markers whose boundary clamped onto this block. */
+  absorbed_titles: string[];
+  /** First message of the block — the effective boundary that starts it. */
+  boundary_message_id: string;
+  start_index: number;
+  end_index: number;
+  rewind_turns: number;
+  start_marker_anchor_message_id: string | null;
+  message_count: number;
+  tokens: number;
+  starts_at: string;
+  sparse: boolean;
+}
+
+/**
+ * Read the topic list of one conversation.
+ *
+ * `agent_id` is optional: the local backend resolves the owning agent from the
+ * conversation, and an agent-free conversation resolves its own execution agent.
+ * Sending it narrows that resolution; omitting it is not an error.
+ */
+export interface TopicListCommand {
+  type: "topic_list";
+  request_id: string;
+  conversation_id: string;
+  agent_id?: string;
+}
+
+/**
+ * The list, or a refusal.
+ *
+ * `markers` and `blocks` are always present so a client never has to guess
+ * whether an empty array means "none" or "not sent"; a refusal carries empty
+ * arrays plus `error`. Compaction-only derived values (`retention_cap_tokens`,
+ * `suggested_block_index`, the context window) are deliberately absent: they are
+ * the picker's inputs, not the topic list's.
+ */
+export interface TopicListResponseMessage {
+  type: "topic_list_response";
+  request_id: string;
+  success: boolean;
+  conversation_id: string;
+  /** Every marker in the transcript, oldest first. */
+  markers: TopicMarkerWire[];
+  /** Blocks cut at each marker's effective boundary, oldest first. */
+  blocks: TopicBlockWire[];
+  /** Size of the current context, the list `blocks` index into. */
+  context_message_count: number;
+  error?: string;
+}

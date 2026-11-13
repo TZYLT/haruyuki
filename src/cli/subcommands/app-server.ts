@@ -1,5 +1,11 @@
 import { parseArgs } from "node:util";
 import type { ChannelGatewaySupervisor } from "@/channels/gateway-supervisor";
+import {
+  installWsUrlFileExitCleanup,
+  removeListeningFile,
+  resolveWsUrlFilePath,
+  writeListeningFile,
+} from "@/cli/helpers/ws-url-file";
 import { startAppServer } from "@/websocket/app-server";
 import { parseAppServerWebsocketAuthSettings } from "@/websocket/app-server-auth";
 
@@ -20,6 +26,11 @@ const APP_SERVER_OPTION_HELP: ReadonlyArray<{
     flag: "--listen [url]",
     description:
       "Accept App Server connections. If URL is omitted, binds to an available loopback port",
+  },
+  {
+    flag: "--ws-url-file <path>",
+    description:
+      "Absolute path to publish the listening URLs for this process as JSON (no credential)",
   },
   {
     flag: "--channels <list>",
@@ -113,6 +124,7 @@ function parseAppServerArgs(argv: string[]): ReturnType<typeof parseArgs> {
       channels: { type: "string" },
       "install-channel-runtimes": { type: "boolean" },
       "openai-api": { type: "boolean" },
+      "ws-url-file": { type: "string" },
       "ws-auth": { type: "string" },
       "ws-token-file": { type: "string" },
       "ws-token-sha256": { type: "string" },
@@ -135,6 +147,7 @@ export function __testParseAppServerArgs(argv: string[]): void {
 async function waitForShutdown(
   close: () => Promise<void>,
   closeChannels?: () => Promise<void>,
+  cleanup?: () => void,
 ): Promise<number> {
   return await new Promise<number>((resolve) => {
     let shuttingDown = false;
@@ -143,6 +156,7 @@ async function waitForShutdown(
       shuttingDown = true;
       void (async () => {
         try {
+          cleanup?.();
           await closeChannels?.();
           await close();
           console.log(`\nStopped App Server (${signal}).`);
@@ -168,7 +182,9 @@ async function waitForShutdown(
 async function exitAfterChannelFailure(
   supervisor: ChannelGatewaySupervisor,
   closeAppServer: () => Promise<void>,
+  cleanup?: () => void,
 ): Promise<void> {
+  cleanup?.();
   try {
     await supervisor.close();
   } catch {
@@ -196,6 +212,7 @@ export async function runAppServerSubcommand(argv: string[]): Promise<number> {
     return 0;
   }
 
+  let listeningFilePath: string | undefined;
   try {
     const websocketAuth = parseAppServerWebsocketAuthSettings({
       wsAuth:
@@ -228,6 +245,14 @@ export async function runAppServerSubcommand(argv: string[]): Promise<number> {
           : undefined,
     });
 
+    listeningFilePath =
+      typeof parsed.values["ws-url-file"] === "string"
+        ? resolveWsUrlFilePath(parsed.values["ws-url-file"])
+        : undefined;
+    // Installed before the first write, so the safety net covers a crash
+    // between the rename and the shutdown paths.
+    if (listeningFilePath) installWsUrlFileExitCleanup();
+
     const openaiApi = parsed.values["openai-api"] === true;
     const channelNames =
       typeof parsed.values.channels === "string"
@@ -251,6 +276,24 @@ export async function runAppServerSubcommand(argv: string[]): Promise<number> {
           openaiBase.protocol = "http:";
           console.log(`OpenAI:  ${openaiBase.origin}/v1`);
         }
+        if (listeningFilePath) {
+          try {
+            writeListeningFile(listeningFilePath, {
+              url: info.url,
+              controlUrl: info.controlUrl,
+              pid: process.pid,
+              started: new Date().toISOString(),
+            });
+          } catch (error) {
+            // A publish failure must not take the server down; the flag's
+            // consumer can fall back to the printed URLs.
+            console.error(
+              error instanceof Error
+                ? `Error: cannot write ${listeningFilePath}: ${error.message}`
+                : String(error),
+            );
+          }
+        }
       },
       onLog: (message) => {
         console.error(message);
@@ -258,7 +301,11 @@ export async function runAppServerSubcommand(argv: string[]): Promise<number> {
     });
 
     if (channelNames.length === 0) {
-      return await waitForShutdown(handle.close);
+      return await waitForShutdown(
+        handle.close,
+        undefined,
+        () => listeningFilePath && removeListeningFile(listeningFilePath),
+      );
     }
 
     const { startChannelGatewaySupervisor } = await import(
@@ -278,7 +325,9 @@ export async function runAppServerSubcommand(argv: string[]): Promise<number> {
       onUnexpectedExit: (error) => console.error(error.message),
       onRestartExhausted: (error) => {
         console.error(error.message);
-        void exitAfterChannelFailure(supervisor, handle.close);
+        void exitAfterChannelFailure(supervisor, handle.close, () => {
+          if (listeningFilePath) removeListeningFile(listeningFilePath);
+        });
       },
       onServiceEvent: (event) => {
         if (event.kind !== "protocol") return;
@@ -287,8 +336,13 @@ export async function runAppServerSubcommand(argv: string[]): Promise<number> {
       },
     });
 
-    return await waitForShutdown(handle.close, () => supervisor.close());
+    return await waitForShutdown(
+      handle.close,
+      () => supervisor.close(),
+      () => listeningFilePath && removeListeningFile(listeningFilePath),
+    );
   } catch (error) {
+    if (listeningFilePath) removeListeningFile(listeningFilePath);
     console.error(error instanceof Error ? `Error: ${error.message}` : error);
     return 1;
   }

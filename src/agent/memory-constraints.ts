@@ -1,7 +1,7 @@
 /**
  * Self-contained validator installed beside the MemFS pre-commit hook.
  *
- * It runs under Node because Haruyuki requires Node 22.19 or newer. Keeping
+ * It runs under Node because Haruyuki requires Node ^22.23.4 || ^24.22.1 || ^26.12.1. Keeping
  * the validator dependency-free lets Git execute it from agent and shared
  * memory repositories without resolving the Haruyuki package at commit time.
  *

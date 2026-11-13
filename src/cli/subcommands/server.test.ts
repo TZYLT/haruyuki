@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { resolveWsUrlFilePath } from "@/cli/helpers/ws-url-file";
 import { __testParseAppServerArgs } from "@/cli/subcommands/app-server";
 import {
   normalizeServerArgs,
@@ -71,6 +72,36 @@ describe("server subcommand", () => {
     expect(normalizeServerArgs(["--channels", "telegram", "--listen"])).toEqual(
       ["--channels", "telegram"],
     );
+  });
+
+  test("prints --ws-url-file in the help", async () => {
+    const help = await captureServerHelp();
+    expect(help).toContain("--ws-url-file <path>");
+  });
+
+  test("rejects a relative --ws-url-file before the server starts", async () => {
+    const errors: string[] = [];
+    const originalError = console.error;
+    console.error = (message?: unknown) => {
+      errors.push(String(message));
+    };
+    let code: number;
+    try {
+      code = await runServerSubcommand(["--ws-url-file", "listening.json"]);
+    } finally {
+      console.error = originalError;
+    }
+    expect(code).toBe(1);
+    expect(errors.join("\n")).toContain(
+      "--ws-url-file requires an absolute path",
+    );
+  });
+
+  test("rejects an MSYS-style --ws-url-file on Windows with a Windows rewrite", () => {
+    if (process.platform !== "win32") return;
+    expect(() =>
+      resolveWsUrlFilePath("/c/tmp/listening.json", "win32"),
+    ).toThrow('e.g. "C:\\tmp\\listening.json"');
   });
 
   test("rejects ambiguous listen arguments", () => {

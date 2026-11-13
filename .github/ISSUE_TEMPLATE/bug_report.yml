@@ -25,8 +25,8 @@ body:
     id: node
     attributes:
       label: Node 版本 (Node version)
-      description: Run `node --version`. The published package requires Node >= 22.19.0.
-      placeholder: v22.19.0
+      description: Run `node --version`. The published package requires Node ^22.23.4 || ^24.22.1 || ^26.12.1.
+      placeholder: v22.23.4
     validations:
       required: true
   - type: dropdown
