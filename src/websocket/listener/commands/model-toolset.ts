@@ -32,7 +32,10 @@ import {
   type ToolsetPreference,
 } from "@/tools/toolset";
 import { formatToolsetName } from "@/tools/toolset-labels";
-import type { ContextPendingWireModel } from "@/types/context-pending-protocol";
+import type {
+  ContextPendingWireModel,
+  ModelUpdatePendingWire,
+} from "@/types/context-pending-protocol";
 import type {
   ListModelsResponseMessage,
   UpdateModelPayload,
@@ -407,28 +410,6 @@ export function buildModelUpdateStatusMessage(params: {
 }
 
 /**
- * The `pending` block an `update_model` response carries (P-03, B-05a).
- *
- * The same fact the status string reports, in the wire's vocabulary: a model
- * switch inside a frozen conversation is only REGISTERED until the next
- * application point. Field names and {@link ContextPendingWireModel} are
- * B-04a's, so a client reads one vocabulary across both commands. B-08 puts this
- * on `UpdateModelResponseMessage.pending`; until then the response is typed via
- * {@link UpdateModelResponseWithPending}, so this package never edits the pinned
- * contract.
- */
-export type ModelUpdatePendingWire = {
-  has_pending: boolean;
-  model?: ContextPendingWireModel;
-  model_settings_changed?: boolean;
-};
-
-/** {@link UpdateModelResponseMessage} plus the block B-08 wires on (additive). */
-export type UpdateModelResponseWithPending = UpdateModelResponseMessage & {
-  pending?: ModelUpdatePendingWire;
-};
-
-/**
  * Build the `update_model` pending block, or `undefined` when the conversation
  * has no frozen prefix.
  *
@@ -464,7 +445,7 @@ export async function applyModelUpdateForRuntime(params: {
   scopedRuntime: ConversationRuntime;
   requestId: string;
   model: ResolvedModelForUpdate;
-}): Promise<UpdateModelResponseWithPending> {
+}): Promise<UpdateModelResponseMessage> {
   const { socket, listener, scopedRuntime, requestId, model } = params;
   const agentId = scopedRuntime.agentId;
   const conversationId = scopedRuntime.conversationId;

@@ -579,6 +579,42 @@ describe("correlation isolation", () => {
   });
 });
 
+describe("context pending / topics family helpers", () => {
+  test("every M1 wrapper sends its discriminant and correlates its response", async () => {
+    await expectFamilyCorrelation([
+      {
+        name: "contextPending",
+        expectedType: "context_pending",
+        responseType: "context_pending_response",
+        invoke: (client) =>
+          client.contextPending({
+            conversation_id: "conv-1",
+            agent_id: "agent-1",
+          }),
+      },
+      {
+        name: "topicList",
+        expectedType: "topic_list",
+        responseType: "topic_list_response",
+        invoke: (client) =>
+          client.topicList({ conversation_id: "conv-1", agent_id: "agent-1" }),
+      },
+      {
+        name: "topicMark",
+        expectedType: "topic_mark",
+        responseType: "topic_mark_response",
+        invoke: (client) =>
+          client.topicMark({
+            conversation_id: "conv-1",
+            agent_id: "agent-1",
+            title: "Release train",
+            summary: "Cut 0.7.0",
+          }),
+      },
+    ]);
+  });
+});
+
 describe("embedding family helpers", () => {
   test("every embedding wrapper sends its discriminant and correlates its response", async () => {
     await expectFamilyCorrelation([

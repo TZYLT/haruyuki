@@ -34,14 +34,14 @@ running each subcommand's own `--help` inside this repository.
 | `haruyuki memory` | `memfs` | `--agent`, `--memory-dir` | `src/cli/subcommands/memory.ts:18` |
 | `haruyuki agents` | — | `--name`, `--query`, `--tags`, `--match-all-tags`, `--include-blocks`, `--shared`, `--limit`, `--model`, `--personality`, `--description`, `--pinned` | `src/cli/subcommands/agents.ts:18` |
 | `haruyuki model` | `models` | `--default`, `--agent`, `--conversation`, `--conv`, `--reasoning`, `--byok`, `--hosted`, `--structured-outputs`, `--help` | `src/cli/subcommands/model.ts:26` |
-| `haruyuki app-server` | — | `--listen`, `--channels`, `--install-channel-runtimes`, `--openai-api`, `--ws-auth`, `--ws-token-file`, `--ws-token-sha256`, `--ws-shared-secret-file`, `--ws-issuer`, `--ws-audience`, `--ws-max-clock-skew-seconds`, `--help` | `src/cli/subcommands/app-server.ts:91` |
+| `haruyuki app-server` | — | `--listen`, `--ws-url-file`, `--channels`, `--install-channel-runtimes`, `--openai-api`, `--ws-auth`, `--ws-token-file`, `--ws-token-sha256`, `--ws-shared-secret-file`, `--ws-issuer`, `--ws-audience`, `--ws-max-clock-skew-seconds`, `--help` | `src/cli/subcommands/app-server.ts:102` |
 | `haruyuki messages` | — | `--query`, `--mode`, `--start-date`, `--end-date`, `--limit`, `--all-agents`, `--agent`, `--agent-id`, `--conversation`, `--conversation-id`, `--after`, `--before`, `--order`, `--include-errors`, `--max-pages`, `--out`, `--output`, `--from-agent` | `src/cli/subcommands/messages.ts:49` |
 | `haruyuki steps` | — | `--agent`, `--step` | `src/cli/subcommands/steps.ts:34` |
 | `haruyuki mcp` | — | `--agent`, `--agent-id`, `--full`, `--mode`, `--limit`, `--args`, `--args-file`, `--help` | `src/cli/subcommands/mcp-io.ts:86` |
 | `haruyuki mods` | — | `--agent`, `--agent-id`, `--help` | `src/cli/subcommands/mods.ts:64` |
-| `haruyuki recall` | — | `--agent`, `--conversation`, `--help` | `src/cli/subcommands/recall.ts:37` |
+| `haruyuki recall` | — | `--agent`, `--conversation`, `--help` | `src/cli/subcommands/recall.ts:41` |
 | `haruyuki secret` | — | `--agent`, `--env`, `--stdin`, `--help` | `src/cli/subcommands/secret.ts:32` |
-| `haruyuki server` | — | `--listen`, `--channels`, `--install-channel-runtimes`, `--openai-api`, `--ws-auth`, `--ws-token-file`, `--ws-token-sha256`, `--ws-shared-secret-file`, `--ws-issuer`, `--ws-audience`, `--ws-max-clock-skew-seconds`, `--help` | `src/cli/subcommands/app-server.ts:91` |
+| `haruyuki server` | — | `--listen`, `--ws-url-file`, `--channels`, `--install-channel-runtimes`, `--openai-api`, `--ws-auth`, `--ws-token-file`, `--ws-token-sha256`, `--ws-shared-secret-file`, `--ws-issuer`, `--ws-audience`, `--ws-max-clock-skew-seconds`, `--help` | `src/cli/subcommands/app-server.ts:102` |
 | `haruyuki connect` | — | — | `src/cli/subcommands/connect.ts:122` |
 | `haruyuki install` | — | `--agent`, `--agent-id`, `--name`, `--force` | `src/cli/subcommands/skills.ts:101` |
 | `haruyuki skills` | — | `--agent`, `--agent-id`, `--name`, `--force` | `src/cli/subcommands/skills.ts:101` |
@@ -167,7 +167,7 @@ interrupt or restart an in-flight inference. All output is JSON.
 ### `haruyuki app-server`
 
 - Deprecated: the router prints a warning and delegates.
-- Help source: `src/cli/subcommands/app-server.ts:91`
+- Help source: `src/cli/subcommands/app-server.ts:102`
 
 ```text
 Warning: `haruyuki app-server` is deprecated. Use `haruyuki server` instead.
@@ -180,6 +180,7 @@ or dials out to, a remote environment service.
 
 App Server options:
   --listen [url]  Accept App Server connections. If URL is omitted, binds to an available loopback port
+  --ws-url-file <path>  Absolute path to publish the listening URLs for this process as JSON (no credential)
   --channels <list>  Comma-separated channel names to enable (e.g. telegram)
   --install-channel-runtimes  Install missing runtime deps for the selected channels before startup
   --openai-api  Serve OpenAI-compatible /v1/models, /v1/chat/completions, and /v1/responses routes (each agent is a model)
@@ -319,7 +320,7 @@ Options:
 
 ### `haruyuki recall`
 
-- Help source: `src/cli/subcommands/recall.ts:37`
+- Help source: `src/cli/subcommands/recall.ts:41`
 
 ```text
 Usage:
@@ -329,20 +330,16 @@ Usage:
                                               Search and print the passages
 
   Any other /recall subcommand works here too, so a script can set a knob:
-  haruyuki recall [setting] [value]
+  haruyuki recall [command]
   haruyuki recall                       open the settings picker
   haruyuki recall status                what recall is doing right now
   haruyuki recall on | off              switch passive recall on or off
   haruyuki recall build                 build the transcript index it needs
   haruyuki recall now <query>           run a search and show the passages
-  haruyuki recall timeout <ms>          wall-clock budget (0 = no limit)
-  haruyuki recall dedup <turns>         how long a passage stays suppressed
-  haruyuki recall limit <n>             passages injected per turn
-  haruyuki recall excerpt <±lines>      memory context around a hit
-  haruyuki recall chars <per> [total]   per-passage and total character budget
-  haruyuki recall ratio <0..1>          relative score floor
-  haruyuki recall diversity <mode>      none | file | split
-  haruyuki recall display <tier>        silent | summary | full
+  haruyuki recall config                list every tuning key and its value
+  haruyuki recall config <key>          show one key
+  haruyuki recall config <key> <value>  set one key
+  haruyuki recall embedding <command>   vector recall (status, on, off, connect, model, build, config, device)
 
 Options:
   --agent <id>         Agent to scope the search to
@@ -385,7 +382,7 @@ Notes:
 
 ### `haruyuki server`
 
-- Help source: `src/cli/subcommands/app-server.ts:91`
+- Help source: `src/cli/subcommands/app-server.ts:102`
 
 ```text
 Usage:
@@ -397,6 +394,7 @@ or dials out to, a remote environment service.
 
 App Server options:
   --listen [url]  Accept App Server connections. If URL is omitted, binds to an available loopback port
+  --ws-url-file <path>  Absolute path to publish the listening URLs for this process as JSON (no credential)
   --channels <list>  Comma-separated channel names to enable (e.g. telegram)
   --install-channel-runtimes  Install missing runtime deps for the selected channels before startup
   --openai-api  Serve OpenAI-compatible /v1/models, /v1/chat/completions, and /v1/responses routes (each agent is a model)
@@ -433,7 +431,7 @@ Providers:
   ant-ling
   anthropic
   anthropic-oauth
-  azure-openai-responses
+  azure
   baseten
   cerebras
   cloudflare-ai-gateway
@@ -467,6 +465,7 @@ Providers:
   qwen-token-plan
   qwen-token-plan-cn
   qwen-token-plan-individual
+  qwen-token-plan-individual-cn
   radius
   together
   typesafe
@@ -925,8 +924,8 @@ Commands marked hidden still work but are kept out of autocomplete.
 | `/exit` | — | Exit this session | `src/cli/commands/registry.ts:630` |
 | `/compact` | `[n\|help]` | Trim older context at a topic boundary you pick | `src/cli/commands/registry.ts:675` |
 | `/topic` | `<title> [summary] \| list [--all\|--context] \| search <kw> \| show <#n\|title> [--full] [--out <path>]` | Mark a topic boundary, or open/search/show the topic markers | `src/cli/commands/registry.ts:683` |
-| `/recall` | `[setting] [value]` | Configure passive recall of earlier conversations and memory | `src/cli/commands/registry.ts:715` |
-| `/resume` | `[conversation_id]` | Resume a previous conversation | `src/cli/commands/registry.ts:721` |
+| `/recall` | `[setting] [value] \| embedding <on\|off\|status\|build\|cancel\|reset\|setup>` | Configure passive recall of earlier conversations and memory (and vector recall) | `src/cli/commands/registry.ts:715` |
+| `/resume` | `[conversation_id]` | Resume a previous conversation | `src/cli/commands/registry.ts:724` |
 
 ## Hub subcommands
 
@@ -953,7 +952,7 @@ it, so these are the only spellings that run.
 | `/session rename` | `<name>` | Rename this conversation |
 | `/session logout` | — | Clear saved credentials and exit |
 | `/memory` | — | View your agent's memory |
-| `/memory recall` | `[setting] [value]` | Configure passive recall of earlier conversations |
+| `/memory recall` | `[setting] [value] \| embedding <on\|off\|status\|build\|cancel\|reset\|setup>` | Configure passive recall of earlier conversations |
 | `/memory init` | — | Initialize (or re-init) this agent's memory |
 | `/memory memfs` | `[enable\|disable\|sync\|reset]` | Manage the filesystem-backed memory |
 | `/memory remote` | `<set\|unset\|status\|push> [url]` | Push this agent's memory repo to another git remote |

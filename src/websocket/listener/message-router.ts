@@ -26,6 +26,7 @@ import { handleCwdProtocolCommand } from "./commands/boot-working-directory";
 import { handleChatGPTUsageCommand } from "./commands/chatgpt-usage";
 import { handleCompactionProtocolCommand } from "./commands/compaction";
 import { handleConnectProvidersCommand } from "./commands/connect-providers";
+import { handleContextPendingProtocolCommand } from "./commands/context-pending";
 import { handleCronProtocolCommand } from "./commands/cron";
 import { handleDreamProtocolCommand } from "./commands/dream";
 import { handleEmbeddingProtocolCommand } from "./commands/embedding";
@@ -37,6 +38,7 @@ import { handleRuntimeStartProtocolCommand } from "./commands/runtime-start";
 import { handleSecretsCommand } from "./commands/secrets";
 import { handleSettingsProtocolCommand } from "./commands/settings";
 import { handleSkillAgentProtocolCommand } from "./commands/skills-agents";
+import { handleTopicsProtocolCommand } from "./commands/topics";
 import { handleUsageProtocolCommand } from "./commands/usage";
 import { subscribeListenerConnection } from "./connection";
 import { getBootWorkingDirectory } from "./cwd";
@@ -743,6 +745,26 @@ export function createListenerMessageHandler(
 
       if (
         handleUsageProtocolCommand(parsed, {
+          socket,
+          safeSocketSend,
+          runDetachedListenerTask,
+        })
+      ) {
+        return;
+      }
+
+      if (
+        handleContextPendingProtocolCommand(parsed, {
+          socket,
+          safeSocketSend,
+          runDetachedListenerTask,
+        })
+      ) {
+        return;
+      }
+
+      if (
+        handleTopicsProtocolCommand(parsed, {
           socket,
           safeSocketSend,
           runDetachedListenerTask,

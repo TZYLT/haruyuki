@@ -24,6 +24,25 @@ export interface UsageAggregateTotals {
   cost: UsageCost;
 }
 
+/**
+ * One hour's slice, shaped for the wire.
+ *
+ * `tsHour` is the ledger's own hour key, `YYYY-MM-DDTHH`, built from local-time
+ * getters (`usageHourKey` in `@/usage/ledger`) — it carries **no** UTC offset, so
+ * a client in another time zone cannot place it on an absolute axis without
+ * knowing the writing process's zone. Nothing here re-derives the key: it is the
+ * ledger's own resolution, the finest the file has.
+ *
+ * Buckets are sparse. The ledger only creates a bucket for an hour that has a
+ * row, so an hour with no usage is **absent** rather than a zero-filled entry:
+ * the series is not equally spaced and a client must key off `tsHour`, never off
+ * the array index.
+ */
+export interface UsageAggregateBucket extends UsageAggregateTotals {
+  /** Local hour the bucket covers, `YYYY-MM-DDTHH`; no offset is encoded. */
+  tsHour: string;
+}
+
 /** One run's slice, keyed by the ledger's `runId`. */
 export interface UsageAggregateRun {
   runId: string;
@@ -52,5 +71,14 @@ export interface UsageAggregateResponseMessage {
   totals: UsageAggregateTotals;
   /** Per-run buckets; empty when no filter names runs. */
   runs: UsageAggregateRun[];
+  /**
+   * Per-hour buckets, ascending by `tsHour`; always sent, `[]` when nothing
+   * matched. Additive: a client that ignores this field still sees `totals`.
+   *
+   * `tsHour` is local time with no offset and the series is sparse — see
+   * `UsageAggregateBucket`. `sum(buckets[].turns)` is `totals.turns` by
+   * construction: both are folded from the same `matched` rows.
+   */
+  buckets?: UsageAggregateBucket[];
   error?: string;
 }

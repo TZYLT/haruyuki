@@ -301,6 +301,7 @@ haruyuki server [options]
 | 参数 | 作用 |
 |---|---|
 | `--listen [url]` | 接受 App Server 连接；省略 URL 则绑定一个可用的 loopback 端口 |
+| `--ws-url-file <绝对路径>` | 启动后把本进程的监听地址发布成 JSON 文件（`url`、`controlUrl`、`pid`、`started`，**不含凭据**）；正常退出（含 Ctrl-C）时删除。只接受绝对路径；写入失败只告警，不终止服务 |
 | `--channels <list>` | 要启用的渠道（逗号分隔，如 `telegram`） |
 | `--install-channel-runtimes` | 启动前先装好所选渠道缺的运行时依赖 |
 | `--openai-api` | 提供 OpenAI 兼容的 `/v1/models`、`/v1/chat/completions`、`/v1/responses`（每个 agent 即一个模型） |

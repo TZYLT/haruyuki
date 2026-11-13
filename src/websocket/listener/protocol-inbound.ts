@@ -115,6 +115,7 @@ import {
   isCompactionCommitCommand,
   isCompactionPrepareCommand,
 } from "./compaction-protocol-inbound";
+import { isContextPendingCommand } from "./context-pending-protocol-inbound";
 import {
   isCronPauseCommand,
   isCronPermissionTier,
@@ -158,6 +159,10 @@ import {
   isClientToolsetConfig,
 } from "./input-tool-selection";
 import { isResumeQueueCommand } from "./queue-pause-protocol-inbound";
+import {
+  isTopicListCommand,
+  isTopicMarkCommand,
+} from "./topic-protocol-inbound";
 import { isUsageAggregateCommand } from "./usage-protocol-inbound";
 
 export { isConnectProviderCommand } from "./connect-provider-protocol-inbound";
@@ -2150,7 +2155,10 @@ export function parseServerMessage(
       isCompactionPrepareCommand(parsed) ||
       isCompactionCommitCommand(parsed) ||
       isCompactionCancelCommand(parsed) ||
-      isUsageAggregateCommand(parsed)
+      isUsageAggregateCommand(parsed) ||
+      isContextPendingCommand(parsed) ||
+      isTopicListCommand(parsed) ||
+      isTopicMarkCommand(parsed)
     ) {
       return parsed as WsProtocolCommand;
     }

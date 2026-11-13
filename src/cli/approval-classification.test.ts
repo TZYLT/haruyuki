@@ -2,7 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classifyApprovals } from "@/cli/helpers/approval-classification";
+import {
+  classifyApprovals,
+  getMissingRequiredArgs,
+  schemaAllowsNull,
+  typeAllowsNull,
+} from "@/cli/helpers/approval-classification";
 import {
   clearModPermissions,
   registerModPermission,
@@ -42,12 +47,13 @@ describe("classifyApprovals", () => {
     options: {
       approvalPolicy?: ToolApprovalPolicy;
       requiresApproval?: boolean;
+      parameters?: Record<string, unknown>;
     } = {},
   ) {
     registerModTool({
       name,
       description: `${name} test tool`,
-      parameters: { type: "object", properties: {} },
+      parameters: options.parameters ?? { type: "object", properties: {} },
       owner: {
         id: `global:/tmp/${name}.ts`,
         path: `/tmp/${name}.ts`,
@@ -524,5 +530,117 @@ describe("classifyApprovals", () => {
       matchedRule: "mod permission:deny-exit-plan-mode",
       reason: "still planning",
     });
+  });
+
+  // --- explicit null is a supplied value -----------------------------------
+  //
+  // Required-argument detection used to treat `null` as absent, so a legitimate
+  // `field: null` call to a nullable parameter was denied as "missing required
+  // parameter". The schema decides: null is supplied unless the parameter
+  // forbids null.
+
+  const nullableParameters = {
+    type: "object",
+    properties: {
+      nullable: { type: ["string", "null"] },
+      strict: { type: "string" },
+      union: { anyOf: [{ type: "string" }, { type: "null" }] },
+    },
+    required: ["nullable", "strict", "union"],
+  };
+
+  test("counts an explicit null as missing only where the schema forbids null", async () => {
+    registerTestModTool("nullable_probe", {
+      parameters: nullableParameters,
+    });
+
+    const missing = await getMissingRequiredArgs("nullable_probe", {
+      nullable: null,
+      strict: null,
+      union: null,
+    });
+
+    expect(missing).toEqual(["strict"]);
+  });
+
+  test("still reports required keys that are absent or explicitly undefined", async () => {
+    registerTestModTool("absent_probe", { parameters: nullableParameters });
+
+    const missing = await getMissingRequiredArgs("absent_probe", {
+      nullable: undefined,
+      strict: null,
+    });
+
+    expect(missing).toEqual(["nullable", "strict", "union"]);
+  });
+
+  test("typeAllowsNull recognises every null-admitting schema shape", () => {
+    expect(typeAllowsNull({ type: "null" })).toBe(true);
+    expect(typeAllowsNull({ type: ["string", "null"] })).toBe(true);
+    expect(typeAllowsNull({ type: ["string", "number"] })).toBe(false);
+    expect(typeAllowsNull({ type: "string" })).toBe(false);
+    expect(typeAllowsNull({ const: null })).toBe(true);
+    expect(typeAllowsNull({ const: "value" })).toBe(false);
+    expect(typeAllowsNull({ enum: ["a", null] })).toBe(true);
+    expect(typeAllowsNull({ enum: ["a", "b"] })).toBe(false);
+    expect(typeAllowsNull(undefined)).toBe(false);
+    expect(typeAllowsNull(null)).toBe(false);
+  });
+
+  test("schemaAllowsNull looks into anyOf and oneOf branches", () => {
+    expect(
+      schemaAllowsNull({ anyOf: [{ type: "string" }, { type: "null" }] }),
+    ).toBe(true);
+    expect(
+      schemaAllowsNull({ oneOf: [{ type: "string" }, { type: "null" }] }),
+    ).toBe(true);
+    expect(
+      schemaAllowsNull({ anyOf: [{ type: "string" }, { type: "number" }] }),
+    ).toBe(false);
+    expect(schemaAllowsNull({ anyOf: [{ anyOf: [{ type: "null" }] }] })).toBe(
+      true,
+    );
+    expect(schemaAllowsNull({ type: ["string", "null"] })).toBe(true);
+    expect(schemaAllowsNull({ type: ["string"] })).toBe(false);
+    expect(schemaAllowsNull(undefined)).toBe(false);
+  });
+
+  test("auto-allows a nullable null argument but denies a strict null", async () => {
+    permissionMode.setMode("unrestricted");
+    registerTestModTool("nullable_end_to_end", {
+      parameters: nullableParameters,
+    });
+
+    const result = await classifyApprovals(
+      [
+        {
+          toolCallId: "call_nullable_ok",
+          toolName: "nullable_end_to_end",
+          toolArgs: JSON.stringify({
+            nullable: null,
+            strict: "kept",
+            union: null,
+          }),
+        },
+        {
+          toolCallId: "call_strict_null",
+          toolName: "nullable_end_to_end",
+          toolArgs: JSON.stringify({
+            nullable: null,
+            strict: null,
+            union: null,
+          }),
+        },
+      ],
+      { requireArgsForAutoApprove: true, workingDirectory: "/tmp/project" },
+    );
+
+    expect(result.needsUserInput).toHaveLength(0);
+    expect(
+      result.autoAllowed.map((entry) => entry.approval.toolCallId),
+    ).toEqual(["call_nullable_ok"]);
+    expect(result.autoDenied).toHaveLength(1);
+    expect(result.autoDenied[0]?.approval.toolCallId).toBe("call_strict_null");
+    expect(result.autoDenied[0]?.missingRequiredArgs).toEqual(["strict"]);
   });
 });

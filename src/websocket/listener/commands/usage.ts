@@ -1,5 +1,6 @@
 import type WebSocket from "ws";
 import type {
+  UsageAggregateBucket,
   UsageAggregateCommand,
   UsageAggregateResponseMessage,
   UsageAggregateRun,
@@ -96,6 +97,39 @@ function foldUsageTotals(buckets: Iterable<UsageTotals>): UsageAggregateTotals {
   return totals;
 }
 
+/**
+ * Shape the ledger's per-hour buckets for the wire, ascending by `tsHour`.
+ *
+ * Sorted here rather than trusted from insertion order: `aggregateBy` keys a
+ * `Map` by first sighting, so the order follows the ledger file (append order),
+ * not the hour. A client charting the series needs the ascending order, and this
+ * module is where a wire guarantee can be made — the ledger's own map order is an
+ * implementation detail.
+ *
+ * No zero-filling: an hour with no row has no bucket, so the series is sparse and
+ * a client must key off `tsHour` instead of the array index. `tsHour` is local
+ * time with no offset; see `UsageAggregateBucket`.
+ */
+function toAggregateBuckets(
+  byHour: ReadonlyMap<string, UsageTotals>,
+): UsageAggregateBucket[] {
+  return [...byHour.entries()]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([tsHour, totals]) => ({
+      tsHour,
+      turns: totals.turns,
+      prompt: totals.prompt,
+      cachedInput: totals.cachedInput,
+      cacheWrite: totals.cacheWrite,
+      completion: totals.completion,
+      reasoning: totals.reasoning,
+      steps: totals.steps,
+      wallMs: totals.wallMs,
+      apiMs: totals.apiMs,
+      cost: totals.cost,
+    }));
+}
+
 /** One run id's slice, shaped for the wire (totals + recorded outcomes). */
 function toAggregateRun(
   runId: string,
@@ -166,7 +200,11 @@ export async function handleUsageAggregateCommand(
       );
     }
 
-    const totals = foldUsageTotals(aggregateUsageByHour(matched).values());
+    // One aggregation feeds both shapes: the totals fold these same buckets, so
+    // `sum(buckets[].turns)` is `totals.turns` by construction rather than by a
+    // second pass a later edit could desynchronise.
+    const byHour = aggregateUsageByHour(matched);
+    const totals = foldUsageTotals(byHour.values());
     // Per-run buckets only when the query names a run; the wire comment makes
     // `runs` empty otherwise so a client is not asked to guess the grouping.
     const runs =
@@ -180,6 +218,9 @@ export async function handleUsageAggregateCommand(
       success: true,
       totals,
       runs,
+      // Always sent, `[]` when nothing matched: an omitted field would make a
+      // client branch on presence instead of on emptiness.
+      buckets: toAggregateBuckets(byHour),
     };
     send(response);
   } catch (error) {
@@ -189,6 +230,7 @@ export async function handleUsageAggregateCommand(
       success: false,
       totals: emptyUsageAggregateTotals(),
       runs: [],
+      buckets: [],
       error: getErrorMessage(error),
     };
     send(response);

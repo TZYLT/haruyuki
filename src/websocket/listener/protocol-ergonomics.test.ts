@@ -418,4 +418,44 @@ describe("listener protocol ergonomics", () => {
       conversationRuntime.currentAvailableSkills,
     );
   });
+
+  test("the M1 command families pass the real parseServerMessage chain", () => {
+    const cases = [
+      {
+        type: "context_pending",
+        request_id: "request-1",
+        conversation_id: "conv-1",
+        agent_id: "agent-1",
+      },
+      {
+        type: "topic_list",
+        request_id: "request-2",
+        conversation_id: "conv-1",
+      },
+      {
+        type: "topic_mark",
+        request_id: "request-3",
+        conversation_id: "conv-1",
+        title: "Release train",
+      },
+    ] as const;
+
+    for (const command of cases) {
+      expect(parseServerMessage(Buffer.from(JSON.stringify(command)))).toEqual(
+        command,
+      );
+    }
+  });
+
+  test("a partial M1 command is still rejected rather than parsed", () => {
+    // context_pending requires agent_id (the report comes from that agent's
+    // memory repo); a frame without it must fall through to null, not narrow.
+    const partial = {
+      type: "context_pending",
+      request_id: "request-1",
+      conversation_id: "conv-1",
+    };
+
+    expect(parseServerMessage(Buffer.from(JSON.stringify(partial)))).toBeNull();
+  });
 });

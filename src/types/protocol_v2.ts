@@ -54,6 +54,11 @@ import type {
   CompactionPrepareCommand,
   CompactionPrepareResponseMessage,
 } from "./compaction-protocol";
+import type {
+  ContextPendingCommand,
+  ContextPendingResponseMessage,
+  ModelUpdatePendingWire,
+} from "./context-pending-protocol";
 import type { ConversationForkBody } from "./conversation-fork-protocol";
 import type { ConversationListRow } from "./conversation-provenance";
 import type * as CwdProtocol from "./cwd-protocol";
@@ -87,6 +92,7 @@ import type {
   RetryMessage,
   StatusMessage,
 } from "./loop-status-protocol";
+import type { PermissionRuleWire } from "./permission-rules-protocol";
 import type {
   AgentRuntimeScope,
   ConversationRuntimeScope,
@@ -111,6 +117,12 @@ import type {
   RemoveQueueItemResponse,
 } from "./task-control-protocol";
 import type {
+  TopicListCommand,
+  TopicListResponseMessage,
+  TopicMarkCommand,
+  TopicMarkResponseMessage,
+} from "./topic-protocol";
+import type {
   UsageAggregateCommand,
   UsageAggregateResponseMessage,
 } from "./usage-protocol";
@@ -127,16 +139,19 @@ export type * from "./approval-classification-protocol";
 export type * from "./background-process-protocol";
 export type * from "./channel-account-protocol";
 export type * from "./compaction-protocol";
+export type * from "./context-pending-protocol";
 export type * from "./cwd-protocol";
 export type * from "./dream-protocol";
 export type * from "./embedding-protocol";
 export type * from "./external-tool-protocol";
 export type * from "./loop-status-protocol";
+export type * from "./permission-rules-protocol";
 export type * from "./runtime-scope";
 export type * from "./runtime-start-protocol";
 export type * from "./schedule-protocol";
 export type * from "./task-control-protocol";
 export type * from "./toolset-protocol";
+export type * from "./topic-protocol";
 export type * from "./usage-protocol";
 
 export type ExperimentId =
@@ -474,6 +489,8 @@ export interface DeviceStatus {
    * the same `execute_command` path. Omitted when no mod commands are loaded.
    */
   mod_commands?: ModCommandInfo[];
+  /** P-04 permission rules with the scope each came from; omitted when there are none. */
+  permission_rules?: PermissionRuleWire[];
 }
 
 /** A mod-contributed slash command advertised to clients for rendering. */
@@ -1533,6 +1550,8 @@ export interface UpdateModelResponseMessage {
   model_id?: string;
   model_handle?: string;
   model_settings?: Record<string, unknown> | null;
+  /** P-03: registered-but-not-applied model switch; absent without a frozen prefix. */
+  pending?: ModelUpdatePendingWire;
   error?: string;
 }
 
@@ -2567,7 +2586,10 @@ export type WsProtocolCommand =
   | EmbeddingProtocol.EmbeddingConfigSetCommand
   | EmbeddingProtocol.EmbeddingDeviceCommand
   | EmbeddingProtocol.EmbeddingDeviceTestCommand
-  | UsageAggregateCommand;
+  | UsageAggregateCommand
+  | ContextPendingCommand
+  | TopicListCommand
+  | TopicMarkCommand;
 
 export type WsProtocolCommandType = WsProtocolCommand["type"];
 
@@ -2698,7 +2720,10 @@ export type WsProtocolMessage =
   | EmbeddingProtocol.EmbeddingConfigSetResponseMessage
   | EmbeddingProtocol.EmbeddingDeviceResponseMessage
   | EmbeddingProtocol.EmbeddingDeviceTestResponseMessage
-  | SubagentProtocol.LaunchSubagentResponse;
+  | SubagentProtocol.LaunchSubagentResponse
+  | ContextPendingResponseMessage
+  | TopicListResponseMessage
+  | TopicMarkResponseMessage;
 
 export type WsProtocolMessageType = WsProtocolMessage["type"];
 

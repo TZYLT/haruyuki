@@ -48,6 +48,22 @@ export interface ContextPendingWireModel {
   changed: boolean;
 }
 
+/**
+ * The P-03 block an `update_model` response carries (B-05a).
+ *
+ * Same vocabulary as {@link ContextPendingWireModel}, so a client reads one set
+ * of field names across `context_pending` and `update_model`. Declared here —
+ * not in `commands/model-toolset.ts` — because `protocol_v2.ts` hangs it on
+ * `UpdateModelResponseMessage.pending`; a shape defined under `commands/` would
+ * make the contract import a listener module. Absent (never
+ * `has_pending: false`) when there is no frozen prefix to apply the switch to.
+ */
+export type ModelUpdatePendingWire = {
+  has_pending: boolean;
+  model?: ContextPendingWireModel;
+  model_settings_changed?: boolean;
+};
+
 /** The memory-repository half: what is committed but not yet applied. */
 export interface ContextPendingMemoryWire {
   /** Revision the frozen prefix was compiled at. */

@@ -200,9 +200,9 @@ available loopback port, may appear only once, and `--listen=` with an empty
 value is an error — `src/cli/subcommands/server.ts:11-16`,
 `src/cli/subcommands/server.ts:30-41`. The help states the server never
 registers with or dials out to a remote environment service —
-`src/cli/subcommands/app-server.ts:94-96`. With `--channels`, a channel gateway
+`src/cli/subcommands/app-server.ts:105-107`. With `--channels`, a channel gateway
 supervisor is started as a child process —
-`src/cli/subcommands/app-server.ts:271-288`.
+`src/cli/subcommands/app-server.ts:318-337`.
 
 ### `haruyuki channel-gateway`
 
@@ -772,7 +772,7 @@ Useful when deciding whether a command is safe to run reflexively.
 | Agent memory | `skills install/delete`, `memory backup/restore/export`, `/agent personality`, `/topic` | the memory repository — `src/cli/subcommands/skills.ts:932-941`, `src/agent/personality.ts:358-456` |
 | Local store rewrite | `local-backend migrate-transcripts` | `<storage>/**/messages.jsonl`, each backed up first — `src/cli/subcommands/local-backend.ts:26-27` |
 | Whole-machine snapshot | `export`, `import` | one `.hryk` package at `--out`; `import` replaces the managed trees after writing `backups/pre-import.hryk` — `src/cli/subcommands/snapshot/cli.ts:527`, `src/cli/subcommands/snapshot/cli.ts:614` |
-| Background processes | `server`, `channel-gateway`, `mcp tools/schema/search/call`, `skills install` from git, `channels install` | `src/cli/subcommands/app-server.ts:239`, `src/cli/subcommands/mcp.ts:491-503`, `src/cli/subcommands/skills.ts:483-488` |
+| Background processes | `server`, `channel-gateway`, `mcp tools/schema/search/call`, `skills install` from git, `channels install` | `src/cli/subcommands/app-server.ts:264`, `src/cli/subcommands/mcp.ts:491-503`, `src/cli/subcommands/skills.ts:483-488` |
 
 `memory restore` deserves its own warning: it deletes the memory root before
 copying — `src/cli/subcommands/memory.ts:265-281`.

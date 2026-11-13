@@ -48,6 +48,7 @@ import { SUPPORTED_REMOTE_COMMANDS } from "./listener-constants";
 import { listListenerModCommands } from "./mod-command-registry";
 import { enqueueOutboundFrame } from "./outbound-wire";
 import { getConversationPermissionModeState } from "./permission-mode";
+import { buildPermissionRulesProjection } from "./permission-rules-status";
 import {
   classifyOutboundFrame,
   isStreamChannelMessage,
@@ -180,6 +181,7 @@ export function buildDeviceStatus(
   const listener = getListenerRuntime(runtime);
   if (!listener) {
     const fallbackCwd = process.cwd();
+    const permissionRules = buildPermissionRulesProjection(fallbackCwd);
     return {
       current_connection_id: null,
       connection_name: null,
@@ -203,6 +205,7 @@ export function buildDeviceStatus(
       dream: null,
       embedding: null,
       supported_commands: FROZEN_SUPPORTED_COMMANDS,
+      ...(permissionRules ? { permission_rules: permissionRules } : {}),
     };
   }
   const scope = getScopeForRuntime(runtime, params);
@@ -236,6 +239,7 @@ export function buildDeviceStatus(
     ? getSystemPromptDoctorState(agentId)
     : null;
   const transport = listener.transport ?? listener.socket;
+  const permissionRules = buildPermissionRulesProjection(resolvedCwd);
   return {
     current_connection_id: listener.connectionId,
     connection_name: listener.connectionName,
@@ -283,6 +287,7 @@ export function buildDeviceStatus(
     // R-26: the embedding build summary rides the same broadcast (D2 owns the
     // 5s TTL/dedup); `null` until A5 feeds it through the provider.
     embedding: getEmbeddingDeviceSummary(agentId),
+    ...(permissionRules ? { permission_rules: permissionRules } : {}),
   };
 }
 export function buildLoopStatus(

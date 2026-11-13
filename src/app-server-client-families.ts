@@ -19,6 +19,8 @@ import type {
   CompactionCommitResponseMessage,
   CompactionPrepareCommand,
   CompactionPrepareResponseMessage,
+  ContextPendingCommand,
+  ContextPendingResponseMessage,
   CronAddCommand,
   CronAddResponseMessage,
   CronDeleteAllCommand,
@@ -81,6 +83,10 @@ import type {
   GetDreamSettingsResponseMessage,
   SetDreamSettingsCommand,
   SetDreamSettingsResponseMessage,
+  TopicListCommand,
+  TopicListResponseMessage,
+  TopicMarkCommand,
+  TopicMarkResponseMessage,
   UsageAggregateCommand,
   UsageAggregateResponseMessage,
   WsProtocolMessage,
@@ -483,6 +489,41 @@ export abstract class AppServerClientFamilies {
     return this.requestCommand<EmbeddingDeviceTestResponseMessage>(
       { type: "embedding_device_test", ...command },
       "embedding_device_test_response",
+      options,
+    );
+  }
+
+  // ── M1 additive families: context pending, topics ───────────────────
+
+  contextPending(
+    command: AppServerFamilyCommandBody<ContextPendingCommand>,
+    options: AppServerFamilyCommandOptions<ContextPendingResponseMessage> = {},
+  ): Promise<ContextPendingResponseMessage> {
+    return this.requestCommand<ContextPendingResponseMessage>(
+      { type: "context_pending", ...command },
+      "context_pending_response",
+      options,
+    );
+  }
+
+  topicList(
+    command: AppServerFamilyCommandBody<TopicListCommand>,
+    options: AppServerFamilyCommandOptions<TopicListResponseMessage> = {},
+  ): Promise<TopicListResponseMessage> {
+    return this.requestCommand<TopicListResponseMessage>(
+      { type: "topic_list", ...command },
+      "topic_list_response",
+      options,
+    );
+  }
+
+  topicMark(
+    command: AppServerFamilyCommandBody<TopicMarkCommand>,
+    options: AppServerFamilyCommandOptions<TopicMarkResponseMessage> = {},
+  ): Promise<TopicMarkResponseMessage> {
+    return this.requestCommand<TopicMarkResponseMessage>(
+      { type: "topic_mark", ...command },
+      "topic_mark_response",
       options,
     );
   }
