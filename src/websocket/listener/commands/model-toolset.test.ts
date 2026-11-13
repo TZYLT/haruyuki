@@ -1,22 +1,34 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import { join } from "node:path";
+import WebSocket from "ws";
 import {
   clearAvailableModelsCache,
   getAvailableModelHandles,
 } from "@/agent/available-models";
 import { models } from "@/agent/model";
-import type { Backend } from "@/backend";
+import type { Backend, ConversationMessageCreateBody } from "@/backend";
 import { __testSetBackend } from "@/backend";
 import {
   resolveBackendMode,
   setConfiguredBackendMode,
 } from "@/backend/backend-mode";
 import { FakeHeadlessBackend } from "@/backend/dev/fake-headless-backend";
+import { DeterministicPongExecutor } from "@/backend/dev/headless-turn-executor";
+import { LocalBackend } from "@/backend/local/local-backend";
+import { computeContextPending } from "@/backend/local/prefix-freeze";
+import { settingsManager } from "@/settings-manager";
 import {
   clearRuntimeModelCatalogFixture,
   installRuntimeModelCatalogFixture,
 } from "@/test-utils/runtime-model-catalog";
+import { __listenClientTestUtils } from "@/websocket/listen-client";
 import {
+  applyModelUpdateForRuntime,
+  applyToolsetUpdateForRuntime,
   buildListModelsResponse,
+  buildModelUpdatePendingWire,
   resolveModelForUpdate,
   resolveModelForUpdateWithInventory,
 } from "./model-toolset";
@@ -81,6 +93,16 @@ const byokModels = [
   ["my-google/gemini-3.5-flash", "google_ai"],
   ["my-minimax/minimax-m2.7", "minimax"],
 ] as const;
+
+/** Minimal socket stand-in: the runtime updates only send status deltas. */
+class MockSocket {
+  readyState = WebSocket.OPEN;
+  sentPayloads: string[] = [];
+
+  send(data: string): void {
+    this.sentPayloads.push(data);
+  }
+}
 
 describe("listener native model selection", () => {
   const originalBaseUrl = process.env.LETTA_BASE_URL;
@@ -241,4 +263,175 @@ describe("listener native model selection", () => {
       updateArgs: { provider_type: "google" },
     });
   });
+});
+
+/**
+ * P-03 (B-05a): an `update_model` response reports a model switch as
+ * REGISTERED, not applied, when the conversation has a frozen prefix. The block
+ * goes on the response only when a snapshot exists — without one there is
+ * nothing to apply to, so an absent field is the honest answer.
+ */
+describe("update_model pending prefix report", () => {
+  const report = (
+    overrides: { hasSnapshot?: boolean; applied?: string; live?: string } = {},
+  ) => {
+    const applied = overrides.applied;
+    const live = overrides.live;
+    return computeContextPending({
+      hasSnapshot: overrides.hasSnapshot ?? true,
+      ...(applied !== undefined ? { appliedModel: applied } : {}),
+      ...(live !== undefined ? { liveModel: live } : {}),
+      dirty: false,
+    });
+  };
+
+  test("reports model.changed when a frozen conversation switches model", () => {
+    const pending = buildModelUpdatePendingWire(
+      report({
+        applied: "anthropic/claude-fable-5",
+        live: "openai/gpt-5.6-sol",
+      }),
+    );
+
+    expect(pending).toEqual({
+      has_pending: true,
+      model: {
+        applied: "anthropic/claude-fable-5",
+        live: "openai/gpt-5.6-sol",
+        changed: true,
+      },
+      model_settings_changed: false,
+    });
+    expect(pending?.model?.changed).toBe(true);
+  });
+
+  test("omits the block entirely without a frozen snapshot", () => {
+    expect(
+      buildModelUpdatePendingWire(
+        report({
+          hasSnapshot: false,
+          applied: "anthropic/claude-fable-5",
+          live: "openai/gpt-5.6-sol",
+        }),
+      ),
+    ).toBeUndefined();
+    // An absent/unreadable report is not "clean" either: stay silent.
+    expect(buildModelUpdatePendingWire(undefined)).toBeUndefined();
+  });
+
+  test("toolset responses never carry a pending block", async () => {
+    const storageDir = await mkdtemp(join(os.tmpdir(), "ws-toolset-pending-"));
+    const previousHome = process.env.HOME;
+    try {
+      process.env.HOME = storageDir;
+      await settingsManager.reset();
+      await settingsManager.initialize();
+
+      const backend = new LocalBackend({
+        storageDir,
+        executor: new DeterministicPongExecutor(),
+        memfsEnabled: false,
+      });
+      __testSetBackend(backend);
+      const agent = await backend.createAgent({
+        name: "Pending Toolset Agent",
+        model: "anthropic/claude-fable-5",
+      } as never);
+      const conversation = await backend.createConversation({
+        agent_id: agent.id,
+      } as never);
+
+      const listener = __listenClientTestUtils.createListenerRuntime();
+      const scopedRuntime =
+        __listenClientTestUtils.getOrCreateConversationRuntime(
+          listener,
+          agent.id,
+          conversation.id,
+        );
+      const response = await applyToolsetUpdateForRuntime({
+        socket: new MockSocket() as unknown as WebSocket,
+        listener,
+        scopedRuntime,
+        requestId: "toolset-pending",
+        toolsetPreference: "default",
+      });
+
+      expect(response.type).toBe("update_toolset_response");
+      expect("pending" in response).toBe(false);
+    } finally {
+      await settingsManager.reset();
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      await rm(storageDir, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  test("a model switch on a frozen conversation reports pending.model.changed", async () => {
+    const storageDir = await mkdtemp(join(os.tmpdir(), "ws-model-pending-"));
+    const previousHome = process.env.HOME;
+    try {
+      process.env.HOME = storageDir;
+      await settingsManager.reset();
+      await settingsManager.initialize();
+
+      const backend = new LocalBackend({
+        storageDir,
+        executor: new DeterministicPongExecutor(),
+        memfsEnabled: false,
+      });
+      __testSetBackend(backend);
+      const agent = await backend.createAgent({
+        name: "Pending Model Agent",
+        model: "anthropic/claude-fable-5",
+      } as never);
+      const conversation = await backend.createConversation({
+        agent_id: agent.id,
+      } as never);
+
+      // One turn is the application point that freezes the prefix here.
+      for await (const _chunk of await backend.createConversationMessageStream(
+        conversation.id,
+        {
+          agent_id: agent.id,
+          messages: [{ role: "user", content: "freeze the prefix" }],
+        } as ConversationMessageCreateBody,
+      )) {
+        // drain
+      }
+
+      const listener = __listenClientTestUtils.createListenerRuntime();
+      const scopedRuntime =
+        __listenClientTestUtils.getOrCreateConversationRuntime(
+          listener,
+          agent.id,
+          conversation.id,
+        );
+      const model = __listenClientTestUtils.resolveModelForUpdate({
+        model_handle: "openai/gpt-5.6-sol",
+      });
+      if (!model) throw new Error("Expected the gpt-5.6-sol fixture");
+
+      const response = await applyModelUpdateForRuntime({
+        socket: new MockSocket() as unknown as WebSocket,
+        listener,
+        scopedRuntime,
+        requestId: "model-pending",
+        model,
+      });
+
+      expect(response.success).toBe(true);
+      // The prefix still holds the frozen model: the switch is registered.
+      expect(response.pending?.model).toEqual({
+        applied: "anthropic/claude-fable-5",
+        live: "openai/gpt-5.6-sol",
+        changed: true,
+      });
+      expect(response.pending?.has_pending).toBe(true);
+    } finally {
+      await settingsManager.reset();
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      await rm(storageDir, { recursive: true, force: true });
+    }
+  }, 30000);
 });

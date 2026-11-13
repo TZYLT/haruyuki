@@ -1,4 +1,7 @@
-import type { TopicListCommand } from "@/types/topic-protocol";
+import type {
+  TopicListCommand,
+  TopicMarkCommand,
+} from "@/types/topic-protocol";
 import { isObjectRecord } from "./protocol-validation";
 
 function isNonEmptyString(value: unknown): value is string {
@@ -19,5 +22,27 @@ export function isTopicListCommand(value: unknown): value is TopicListCommand {
     isNonEmptyString(value.request_id) &&
     isNonEmptyString(value.conversation_id) &&
     (value.agent_id === undefined || isNonEmptyString(value.agent_id))
+  );
+}
+
+/**
+ * Runtime guard for `topic_mark`.
+ *
+ * The existence gate refuses an unknown id before `markTopic`, but the gate can
+ * only refuse what it sees: an id that is not a non-empty string never reaches it,
+ * and `title` is validated by the tool's own rules rather than here — this guard
+ * checks the *shape* (the fields the handler dereferences), `validateTopicMarkArgs`
+ * checks the *content*. A missing title is a shape failure: the handler must not
+ * hand `undefined` to the validator and then call it a content error.
+ */
+export function isTopicMarkCommand(value: unknown): value is TopicMarkCommand {
+  if (!isObjectRecord(value)) return false;
+  return (
+    value.type === "topic_mark" &&
+    isNonEmptyString(value.request_id) &&
+    isNonEmptyString(value.conversation_id) &&
+    isNonEmptyString(value.title) &&
+    (value.agent_id === undefined || isNonEmptyString(value.agent_id)) &&
+    (value.summary === undefined || typeof value.summary === "string")
   );
 }

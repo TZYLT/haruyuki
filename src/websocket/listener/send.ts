@@ -90,6 +90,20 @@ export function markAwaitingAcceptedApprovalContinuationRunId(
   }
 }
 
+/**
+ * Make sure the send carries the runtime's agent so the send seam can scope
+ * vault scrubbing (and skill state) to the agent this turn belongs to. Callers
+ * usually pass it already; a recovery or resume path that did not would
+ * otherwise scrub against the ambient agent context instead.
+ */
+function withRuntimeAgentScope(
+  opts: Parameters<typeof sendMessageStream>[2],
+  runtime: ConversationRuntime,
+): Parameters<typeof sendMessageStream>[2] {
+  if (opts?.agentId || !runtime.agentId) return opts;
+  return { ...opts, agentId: runtime.agentId };
+}
+
 function isBackendNotFoundError(err: unknown): boolean {
   return (
     (err instanceof APIError && (err.status === 404 || err.status === 422)) ||
@@ -524,7 +538,7 @@ export async function sendMessageStreamWithRetry(
       return await sendMessageStream(
         conversationId,
         messages,
-        opts,
+        withRuntimeAgentScope(opts, runtime),
         abortSignal
           ? { maxRetries: 0, signal: abortSignal }
           : { maxRetries: 0 },
@@ -721,7 +735,7 @@ export async function sendApprovalContinuationWithRetry(
       const stream = await sendMessageStream(
         conversationId,
         messages,
-        opts,
+        withRuntimeAgentScope(opts, runtime),
         abortSignal
           ? { maxRetries: 0, signal: abortSignal }
           : { maxRetries: 0 },

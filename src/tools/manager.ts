@@ -1429,7 +1429,10 @@ function isMultimodalContent(
 
 const MOD_SECRET_NAME_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
 
-type InvocationSecretRedactions = Map<string, string>;
+// One invocation's redaction set, in the same name -> value shape that
+// captureSecretRedactions returns. The scrubbing itself lives in
+// secret-substitution.ts so tool returns and the send seam cannot drift.
+type InvocationSecretRedactions = Record<string, string>;
 
 function normalizeModSecretName(name: string): string {
   const normalized = name.toUpperCase();
@@ -1439,50 +1442,6 @@ function normalizeModSecretName(name: string): string {
     );
   }
   return normalized;
-}
-
-function scrubInvocationSecretRedactions(
-  input: string,
-  redactions: InvocationSecretRedactions,
-): string {
-  let result = input;
-  const entries = Array.from(redactions.entries()).sort(
-    ([, a], [, b]) => b.length - a.length,
-  );
-  for (const [name, value] of entries) {
-    if (value.length > 0) {
-      result = result.replaceAll(value, `${name}=<REDACTED>`);
-    }
-  }
-  return result;
-}
-
-function scrubModToolString(
-  input: string,
-  redactions: InvocationSecretRedactions,
-): string {
-  return scrubInvocationSecretRedactions(input, redactions);
-}
-
-function scrubModToolReturnContent(
-  content: ToolReturnContent,
-  redactions: InvocationSecretRedactions,
-): ToolReturnContent {
-  if (typeof content === "string") {
-    return scrubModToolString(content, redactions);
-  }
-  return content.map((block) =>
-    block.type === "text"
-      ? { ...block, text: scrubModToolString(block.text, redactions) }
-      : block,
-  );
-}
-
-function scrubModToolLines(
-  lines: string[] | undefined,
-  redactions: InvocationSecretRedactions,
-): string[] | undefined {
-  return lines?.map((line) => scrubModToolString(line, redactions));
 }
 
 function createScrubbedError(error: unknown, message: string): Error {
@@ -1778,14 +1737,17 @@ async function executeModTool(
     tool.activationSignal,
   ]);
   const { signal } = linkedSignal;
-  const redactions: InvocationSecretRedactions = new Map();
+  const redactions: InvocationSecretRedactions = {};
   const addRedaction = (name: string, value: string): void => {
     if (value.length > 0) {
-      redactions.set(name, value);
+      redactions[name] = value;
     }
   };
-  // Mod-spawned subprocesses inherit the runtime env; redact its auth values.
-  for (const [name, value] of Object.entries(getAmbientRedactionSecrets())) {
+  // Mod-spawned subprocesses inherit the runtime env; redact its auth values
+  // and the scoped agent's vault values.
+  for (const [name, value] of Object.entries(
+    getAmbientRedactionSecrets(options.scopedAgentId),
+  )) {
     addRedaction(name, value);
   }
 
@@ -1821,7 +1783,7 @@ async function executeModTool(
           ? {
               onOutput: (chunk: string, stream: "stdout" | "stderr") => {
                 options.onOutput?.(
-                  stripAnsi(scrubModToolString(chunk, redactions)),
+                  stripAnsi(scrubSecretsFromString(chunk, redactions)),
                   stream,
                 );
               },
@@ -1850,17 +1812,21 @@ async function executeModTool(
       );
       const duration = Date.now() - startTime;
       const recordResult = isRecord(result) ? result : undefined;
-      const stdout = scrubModToolLines(
+      const scrubLines = (lines: string[] | undefined) =>
+        lines?.map((line) => scrubSecretsFromString(line, redactions));
+      const stdout = scrubLines(
         isStringArray(recordResult?.stdout) ? recordResult.stdout : undefined,
-        redactions,
       );
-      const stderr = scrubModToolLines(
+      const stderr = scrubLines(
         isStringArray(recordResult?.stderr) ? recordResult.stderr : undefined,
-        redactions,
       );
       const toolStatus = getModToolStatus(result);
       const flattenedResponse = clampToolReturnContent(
-        scrubModToolReturnContent(flattenToolResponse(result), redactions),
+        sanitizeToolReturnContent(
+          flattenToolResponse(result),
+          redactions,
+          false,
+        ),
         toolName,
       );
       const responseSize =
@@ -1920,7 +1886,7 @@ async function executeModTool(
         : error instanceof Error
           ? error.name
           : "unknown";
-      const errorMessage = scrubModToolString(
+      const errorMessage = scrubSecretsFromString(
         isAbort
           ? INTERRUPTED_BY_USER
           : error instanceof Error
@@ -2232,7 +2198,7 @@ async function executeToolInner(
     if (options?.toolEndArgsRef) options.toolEndArgsRef.current = args;
 
     let invocationSecrets: Record<string, string> = {};
-    let invocationRedactions = captureSecretRedactions();
+    let invocationRedactions = captureSecretRedactions({}, scopedAgentId);
     let outputStreamer: ScrubbedOutputStreamer | null = null;
 
     try {
@@ -2252,7 +2218,10 @@ async function executeToolInner(
             command.every((part) => typeof part === "string"))
             ? extractSecretEnvFromCommand(command, scopedAgentId)
             : {};
-        invocationRedactions = captureSecretRedactions(invocationSecrets);
+        invocationRedactions = captureSecretRedactions(
+          invocationSecrets,
+          scopedAgentId,
+        );
         if (options?.onOutput) {
           outputStreamer = createScrubbedOutputStreamer(
             invocationRedactions,
@@ -2465,6 +2434,21 @@ async function executeToolInner(
 }
 
 /**
+ * The agent a prepared execution context belongs to, for scoping a vault read.
+ * The context is already the authoritative scope, so this asks it rather than
+ * the ambient agent context — a tool can run for a subagent or a listener
+ * runtime while another agent is current.
+ */
+function resolveToolContextAgentId(
+  toolContextId: string | undefined,
+): string | undefined {
+  if (!toolContextId) return undefined;
+  return (
+    getExecutionContextById(toolContextId)?.runtimeContext?.agentId ?? undefined
+  );
+}
+
+/**
  * Executes a tool and gives mods a chance to observe or replace the result via
  * the `tool_end` event. A handler returning `{ result: { status, output } }`
  * overrides what the agent sees (first handler wins). Only fires for string
@@ -2479,8 +2463,11 @@ async function executeToolInner(
 export async function executeTool(
   ...params: Parameters<typeof executeToolInner>
 ): Promise<ToolExecutionResult> {
-  const toolRedactions = captureSecretRedactions();
   const [name, args, options] = params;
+  const toolRedactions = captureSecretRedactions(
+    {},
+    resolveToolContextAgentId(options?.toolContextId),
+  );
   const toolEndArgsRef = { current: args };
   const res = await executeToolInner(name, args, {
     ...options,

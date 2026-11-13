@@ -19,6 +19,7 @@ import {
 } from "@/agent/reasoning-effort-label";
 import { refreshModelCatalog } from "@/agent/remote-model-catalog";
 import { getBackend } from "@/backend";
+import type { ContextPendingReport } from "@/backend/local/prefix-freeze";
 import {
   buildByokProviderAliases,
   buildOpenAICompatibleProxyProviderNames,
@@ -31,6 +32,7 @@ import {
   type ToolsetPreference,
 } from "@/tools/toolset";
 import { formatToolsetName } from "@/tools/toolset-labels";
+import type { ContextPendingWireModel } from "@/types/context-pending-protocol";
 import type {
   ListModelsResponseMessage,
   UpdateModelPayload,
@@ -404,13 +406,65 @@ export function buildModelUpdateStatusMessage(params: {
   return { message, level: "info" };
 }
 
+/**
+ * The `pending` block an `update_model` response carries (P-03, B-05a).
+ *
+ * The same fact the status string reports, in the wire's vocabulary: a model
+ * switch inside a frozen conversation is only REGISTERED until the next
+ * application point. Field names and {@link ContextPendingWireModel} are
+ * B-04a's, so a client reads one vocabulary across both commands. B-08 puts this
+ * on `UpdateModelResponseMessage.pending`; until then the response is typed via
+ * {@link UpdateModelResponseWithPending}, so this package never edits the pinned
+ * contract.
+ */
+export type ModelUpdatePendingWire = {
+  has_pending: boolean;
+  model?: ContextPendingWireModel;
+  model_settings_changed?: boolean;
+};
+
+/** {@link UpdateModelResponseMessage} plus the block B-08 wires on (additive). */
+export type UpdateModelResponseWithPending = UpdateModelResponseMessage & {
+  pending?: ModelUpdatePendingWire;
+};
+
+/**
+ * Build the `update_model` pending block, or `undefined` when the conversation
+ * has no frozen prefix.
+ *
+ * No snapshot means nothing is "registered but not applied" — there is no frozen
+ * prefix to apply it to — so an absent block is the honest answer, not
+ * `has_pending: false` (which would assert a freeze that does not exist).
+ */
+export function buildModelUpdatePendingWire(
+  report: ContextPendingReport | undefined,
+): ModelUpdatePendingWire | undefined {
+  if (!report?.hasSnapshot) return undefined;
+  return {
+    has_pending: report.hasPending,
+    model: toContextPendingWireModel(report.model),
+    model_settings_changed: report.modelSettingsChanged,
+  };
+}
+
+/** The in-process model diff, projected field by field (camelCase → snake_case). */
+function toContextPendingWireModel(
+  model: ContextPendingReport["model"],
+): ContextPendingWireModel {
+  return {
+    ...(model.applied !== undefined ? { applied: model.applied } : {}),
+    ...(model.live !== undefined ? { live: model.live } : {}),
+    changed: model.changed,
+  };
+}
+
 export async function applyModelUpdateForRuntime(params: {
   socket: ListenerTransport;
   listener: ListenerRuntime;
   scopedRuntime: ConversationRuntime;
   requestId: string;
   model: ResolvedModelForUpdate;
-}): Promise<UpdateModelResponseMessage> {
+}): Promise<UpdateModelResponseWithPending> {
   const { socket, listener, scopedRuntime, requestId, model } = params;
   const agentId = scopedRuntime.agentId;
   const conversationId = scopedRuntime.conversationId;
@@ -539,9 +593,15 @@ export async function applyModelUpdateForRuntime(params: {
   // application point; tell the client instead of letting it look applied.
   const { formatModelRegistrationNotice, readContextPendingReport } =
     await import("@/cli/helpers/context-pending");
-  const pendingNotice = formatModelRegistrationNotice(
-    await readContextPendingReport({ conversationId, agentId }),
-  );
+  // One read, two projections: the human string (unchanged behaviour) and the
+  // structured block B-08 hangs on the response. Reading twice would let the
+  // two disagree if the prefix moved between the reads.
+  const pendingReport = await readContextPendingReport({
+    conversationId,
+    agentId,
+  });
+  const pendingNotice = formatModelRegistrationNotice(pendingReport);
+  const pending = buildModelUpdatePendingWire(pendingReport);
 
   emitStatusDelta(socket, scopedRuntime, {
     message: pendingNotice
@@ -569,6 +629,8 @@ export async function applyModelUpdateForRuntime(params: {
     model_id: model.id,
     model_handle: model.handle,
     model_settings: modelSettings,
+    // Absent (not `has_pending: false`) without a frozen prefix.
+    ...(pending ? { pending } : {}),
   };
 }
 

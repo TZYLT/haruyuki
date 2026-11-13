@@ -110,3 +110,51 @@ export interface TopicListResponseMessage {
   context_message_count: number;
   error?: string;
 }
+
+/**
+ * Append a topic marker to one conversation (P-08).
+ *
+ * `title` and `summary` travel in the shape `TopicMark` already validates, and
+ * the handler runs them through the tool's own `validateTopicMarkArgs` rather
+ * than a second copy: a marker a client writes and one the model writes must
+ * obey one rule (60-character title, 600-character section, whitespace
+ * collapsed).
+ *
+ * The command only writes. A client that wants the blocks asks for
+ * `topic_list` again, so neither command hides a read inside a write.
+ */
+export interface TopicMarkCommand {
+  type: "topic_mark";
+  request_id: string;
+  conversation_id: string;
+  agent_id?: string;
+  title: string;
+  summary?: string;
+}
+
+/**
+ * The receipt, or a refusal.
+ *
+ * Every key is present in both cases, like `TopicListResponseMessage`: a client
+ * reads one shape and `success` decides whether the ids mean anything. A refusal
+ * carries `null` ids rather than invented ones — nothing was written, so there
+ * is no marker to name.
+ *
+ * `turns_since_previous` is `null` for the first marker in a conversation (there
+ * is no previous one) and a count otherwise, the convention `/topic`'s receipt
+ * already uses. It is reported, not enforced: a person marking a topic is
+ * deliberate, so the frequency limits that bind the agent-side tool do not bind
+ * this path. `context_message_count` is the size of the context the marker was
+ * anchored to, and `anchor_message_id` the message it points at.
+ */
+export interface TopicMarkResponseMessage {
+  type: "topic_mark_response";
+  request_id: string;
+  success: boolean;
+  conversation_id: string;
+  marker_id: string | null;
+  anchor_message_id: string | null;
+  context_message_count: number;
+  turns_since_previous: number | null;
+  error?: string;
+}

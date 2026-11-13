@@ -23,6 +23,10 @@ import {
   scheduleBackgroundProcessCleanup,
   scrubCompletedBackgroundOutput,
 } from "./process_manager.js";
+import {
+  findSelfMatchingProcessQuery,
+  selfMatchingProcessQueryMessage,
+} from "./self-matching-pgrep.js";
 import { getShellEnv } from "./shell-env.js";
 import {
   buildPowerShellCommand,
@@ -594,14 +598,35 @@ function resolveShellWorkdir(workdir?: string): string {
   return isUsableDirectory(requestedCwd) ? requestedCwd : defaultCwd;
 }
 
+/** Thrown when a command would match the shell that runs it. */
+class SelfMatchingProcessQueryError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SelfMatchingProcessQueryError";
+  }
+}
+
 async function startExecSession(args: ExecCommandArgs): Promise<ExecSession> {
+  // Shell parity with Bash: `pgrep -f`/`pkill -f` match full command lines, so
+  // the shell running the query matches its own pattern. Refuse here, before a
+  // session, output file or process is created.
+  const selfMatchingQuery = findSelfMatchingProcessQuery(args.cmd);
+  if (selfMatchingQuery) {
+    throw new SelfMatchingProcessQueryError(
+      selfMatchingProcessQueryMessage(selfMatchingQuery),
+    );
+  }
+
   assertBackgroundProcessCapacity();
 
   const id = getNextExecSessionId();
   const outputFile = createBackgroundOutputFile(`exec_${id}`);
   const cwd = resolveShellWorkdir(args.workdir);
   const env = { ...getShellEnv(), ...(args.secretEnv ?? {}) };
-  const redactions = captureSecretRedactions(args.secretEnv ?? {});
+  const redactions = captureSecretRedactions(
+    args.secretEnv ?? {},
+    args.parentScope?.agentId,
+  );
   const launchers = buildExecLaunchers(args);
   const rawLauncher = selectAvailableShellLauncher(launchers, env);
   if (!rawLauncher) {
@@ -705,7 +730,16 @@ export async function exec_command(
     throw new Error("cmd must be a non-empty string");
   }
 
-  const session = await startExecSession(args);
+  let session: ExecSession;
+  try {
+    session = await startExecSession(args);
+  } catch (error) {
+    // A refused self-matching query is a model-facing result, not a crash.
+    if (error instanceof SelfMatchingProcessQueryError) {
+      return { output: error.message };
+    }
+    throw error;
+  }
   const yieldTimeMs = clampYieldTime(
     args.yield_time_ms,
     DEFAULT_EXEC_YIELD_TIME_MS,

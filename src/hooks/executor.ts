@@ -3,6 +3,7 @@
 // Cross-platform: uses platform-appropriate shell (PowerShell on Windows, sh/bash/zsh on Unix)
 
 import { type ChildProcess, spawn } from "node:child_process";
+import { getCurrentAgentId } from "@/agent/context";
 import { buildShellLaunchers } from "@/tools/impl/shell-launchers";
 import { LIMITS, truncateByChars } from "@/tools/impl/truncation";
 import {
@@ -214,6 +215,21 @@ export async function executeCommandHook(
 }
 
 /**
+ * The agent a hook child runs for, so its redaction set covers that agent's
+ * vault as well as the ambient runtime auth. Hook input carries `agent_id` on
+ * most event types; without it, fall back to the ambient agent context.
+ */
+function hookAgentId(input: HookInput): string | undefined {
+  const explicit = "agent_id" in input ? input.agent_id : undefined;
+  if (explicit) return explicit;
+  try {
+    return getCurrentAgentId();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Execute a hook with a specific launcher
  */
 function executeWithLauncher(
@@ -228,7 +244,7 @@ function executeWithLauncher(
 ): Promise<HookResult> {
   // The child inherits the credential present at launch, which may rotate
   // before the hook exits or its feedback is written to an overflow file.
-  const redactions = captureSecretRedactions();
+  const redactions = captureSecretRedactions({}, hookAgentId(input));
   return new Promise<HookResult>((resolve, reject) => {
     let stdout = "";
     let stderr = "";

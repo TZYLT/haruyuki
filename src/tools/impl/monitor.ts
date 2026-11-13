@@ -403,7 +403,10 @@ function startCommandMonitor(args: NormalizedMonitorArgs): MonitorResult {
   const outputFile = createBackgroundOutputFile(taskId);
   const output = new MonitorOutputWriter(outputFile);
   const scope = resolveNotificationScope(args.parentScope);
-  const secrets = captureSecretRedactions(args.secretEnv ?? {});
+  const secrets = captureSecretRedactions(
+    args.secretEnv ?? {},
+    args.parentScope?.agentId,
+  );
   // Per-stream scrubbers hold back potential partial secret matches so a
   // credential split across output chunks never reaches the retained output,
   // the output file, or emitted monitor events unredacted.

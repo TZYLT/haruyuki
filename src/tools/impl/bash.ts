@@ -29,6 +29,10 @@ import {
   scheduleBackgroundProcessCleanup,
   scrubCompletedBackgroundOutput,
 } from "./process_manager.js";
+import {
+  findSelfMatchingProcessQuery,
+  selfMatchingProcessQueryMessage,
+} from "./self-matching-pgrep.js";
 import { getShellEnv } from "./shell-env.js";
 import {
   buildShellLaunchers,
@@ -338,7 +342,10 @@ export async function bash(args: BashArgs): Promise<BashResult> {
     cwd: userCwd,
     env: secretEnv ? { ...getShellEnv(), ...secretEnv } : getShellEnv(),
   });
-  const redactions = captureSecretRedactions(secretEnv ?? {});
+  const redactions = captureSecretRedactions(
+    secretEnv ?? {},
+    parentScope?.agentId,
+  );
   const sanitizeOutput = (text: string) =>
     scrubSecretsFromString(text, redactions);
   // Per-stream scrubbers hold back potential partial secret matches so a
@@ -367,6 +374,22 @@ export async function bash(args: BashArgs): Promise<BashResult> {
     return {
       content: [{ type: "text", text: output.trim() }],
       status: "success",
+    };
+  }
+
+  // `pgrep -f`/`pkill -f` match full command lines, so the shell that runs the
+  // query matches its own pattern. Refuse it here, before anything is spawned,
+  // and give the model the two rewrites that avoid the trap.
+  const selfMatchingQuery = findSelfMatchingProcessQuery(command);
+  if (selfMatchingQuery) {
+    return {
+      content: [
+        {
+          type: "text",
+          text: selfMatchingProcessQueryMessage(selfMatchingQuery),
+        },
+      ],
+      status: "error",
     };
   }
 

@@ -6,16 +6,25 @@ import type {
   LocalTopicMarker,
   TopicBlock,
 } from "@/backend/local/topic-compaction";
+import { validateTopicMarkArgs } from "@/tools/impl/topic-mark";
 import type { ConversationListRow } from "@/types/conversation-provenance";
 import type {
   TopicBlockWire,
   TopicListCommand,
   TopicListResponseMessage,
+  TopicMarkCommand,
   TopicMarkerWire,
+  TopicMarkResponseMessage,
 } from "@/types/topic-protocol";
 import { getErrorMessage } from "@/utils/error";
-import { isHiddenConversationAnnotation } from "@/websocket/listener/hidden-conversation-guard";
-import { isTopicListCommand } from "@/websocket/listener/topic-protocol-inbound";
+import {
+  HIDDEN_CONVERSATION_READ_ONLY,
+  isHiddenConversationAnnotation,
+} from "@/websocket/listener/hidden-conversation-guard";
+import {
+  isTopicListCommand,
+  isTopicMarkCommand,
+} from "@/websocket/listener/topic-protocol-inbound";
 import type { RunDetachedListenerTask, SafeSocketSend } from "./types";
 
 /**
@@ -50,6 +59,16 @@ export const TOPIC_CONVERSATION_NOT_FOUND_TEXT =
  */
 export const TOPIC_CONVERSATION_UNVERIFIED_TEXT =
   "not_available: the conversation could not be verified, so no topic list was produced";
+
+/**
+ * The context is empty, so there is no message to anchor a marker to.
+ *
+ * Not `not_found`: the conversation exists and was verified; it simply holds
+ * nothing yet. `markTopic` would happily write a marker whose anchor is null,
+ * and a marker pointing at nothing is not a topic boundary.
+ */
+export const TOPIC_CONTEXT_EMPTY_TEXT =
+  "not_available: the conversation has no in-context message to anchor a topic marker to; nothing was written";
 
 /** Upper bound on the list page the existence gate narrows with `summary_search`. */
 const TOPIC_CONVERSATION_LOOKUP_LIMIT = 100;
@@ -289,19 +308,155 @@ export async function respondTopicList(
   }
 }
 
+/** The write path's refusal shape; mirrors the success keys so a client reads one shape. */
+function markFailure(
+  command: TopicMarkCommand,
+  error: string,
+): TopicMarkResponseMessage {
+  return {
+    type: "topic_mark_response",
+    request_id: command.request_id,
+    success: false,
+    conversation_id: command.conversation_id,
+    marker_id: null,
+    anchor_message_id: null,
+    context_message_count: 0,
+    turns_since_previous: null,
+    error,
+  };
+}
+
+/**
+ * `topic_mark`: local check -> existence gate -> hidden is a refusal ->
+ * argument validation -> empty-context gate -> `markTopic`.
+ *
+ * The existence gate and the hidden decision are one lookup, which is the whole
+ * reason this path is safe: `resolveTopicConversationAccess` answers "does this
+ * id exist" and "is it hidden" from the same non-creating `listConversations`
+ * call and reports three outcomes separately. Only `status === "found"` reaches
+ * the write, and `hidden: true` refuses with `HIDDEN_CONVERSATION_READ_ONLY` -
+ * the same text `runtime_start` and `input` use, because it is the same rule.
+ *
+ * R13, fail-closed. The shared `isHiddenConversation` guard treats a failed
+ * lookup as "not hidden", which is right for a read and wrong for a write: it
+ * would let one write through a hidden conversation whenever the backend
+ * hiccuped. This path never calls it. The gate's own `unavailable` status (the
+ * list call threw) is a refusal, and so is `missing`; "we could not confirm"
+ * never degrades into "therefore writable".
+ *
+ * The marker is written with `createdBy: "user"` because the caller is a person
+ * on a client, not the model - the same split `/topic` and `TopicMark` make.
+ * Two consequences follow, both deliberate:
+ *
+ * - No frequency gate. `topicMarkerRejectTurns` / `topicMarkerWarnTurns` exist
+ *   to stop the model marking every turn; a person marking a topic is
+ *   deliberate, so this path reports `turns_since_previous` and never enforces
+ *   it. The numbers come from `topicMarkerState`, the same read the tool uses.
+ * - The same anchor twice is allowed (D6). `TopicMark` refuses a marker anchored
+ *   where the previous one already is, because the model repeating itself adds
+ *   nothing. A person re-marking the same point is an explicit decision - they
+ *   may be correcting a title - so this path does not reuse that rule. It is an
+ *   omission by ruling, not by oversight: do not "fix" it by copying the tool's
+ *   same-anchor branch here.
+ *
+ * No `blocks` are returned: a marker moves block boundaries, and a write is the
+ * wrong place to also decide them. The client re-issues `topic_list`, which is
+ * the one function that decides blocks.
+ */
+export async function respondTopicMark(
+  command: TopicMarkCommand,
+  backend: Backend,
+  send: TopicsResponder,
+): Promise<void> {
+  if (!(backend instanceof LocalBackend)) {
+    send(markFailure(command, TOPICS_LOCAL_BACKEND_REQUIRED_TEXT));
+    return;
+  }
+
+  const access = await resolveTopicConversationAccess(
+    backend,
+    command.conversation_id,
+    command.agent_id,
+  );
+  // `missing` and `unavailable` are different facts with different texts, but
+  // both stop here: neither may reach `markTopic`.
+  if (access.status === "missing") {
+    send(markFailure(command, TOPIC_CONVERSATION_NOT_FOUND_TEXT));
+    return;
+  }
+  if (access.status === "unavailable") {
+    send(markFailure(command, TOPIC_CONVERSATION_UNVERIFIED_TEXT));
+    return;
+  }
+  if (access.hidden) {
+    send(markFailure(command, HIDDEN_CONVERSATION_READ_ONLY));
+    return;
+  }
+
+  // The tool's validator, not a copy: a client-written marker and a
+  // model-written one must obey one rule for title length, section length and
+  // whitespace collapsing.
+  const validated = validateTopicMarkArgs({
+    title: command.title,
+    summary: command.summary,
+  });
+  if (!validated.ok) {
+    send(markFailure(command, validated.content));
+    return;
+  }
+
+  try {
+    const state = backend.topicMarkerState(
+      command.conversation_id,
+      access.agentId,
+    );
+    if (state.contextMessageCount === 0) {
+      send(markFailure(command, TOPIC_CONTEXT_EMPTY_TEXT));
+      return;
+    }
+
+    const written = backend.markTopic({
+      conversationId: command.conversation_id,
+      ...(access.agentId === undefined ? {} : { agentId: access.agentId }),
+      title: validated.title,
+      ...(validated.summary === undefined
+        ? {}
+        : { summary: validated.summary }),
+      createdBy: "user",
+    });
+    send({
+      type: "topic_mark_response",
+      request_id: command.request_id,
+      success: true,
+      conversation_id: command.conversation_id,
+      marker_id: written.marker.id,
+      anchor_message_id: written.marker.anchorMessageId,
+      context_message_count: written.contextMessageCount,
+      // The first marker has no predecessor: null reports that instead of 0,
+      // which would mean "the previous marker is in this very turn".
+      turns_since_previous:
+        state.markers.length === 0 ? null : written.turnsSincePrevious,
+    } satisfies TopicMarkResponseMessage);
+  } catch (error) {
+    send(markFailure(command, getErrorMessage(error)));
+  }
+}
 /**
  * Family dispatcher.
  *
- * `topic_mark` (P-08, B-07a) belongs in the same switch: it reuses this
- * module's gate and refuses a hidden or unverified conversation before it
- * reaches `markTopic`. Wiring into `message-router.ts` is B-08's job.
+ * One family, two commands, one module: `topic_list` reads and `topic_mark`
+ * writes, and both must run the same existence gate. Keeping them in one
+ * dispatcher is what stops the write path from growing a slightly different
+ * copy of the gate later.
+ *
+ * Wiring into `message-router.ts` is B-08's job.
  */
 export function handleTopicsProtocolCommand(
   parsed: unknown,
   context: TopicsProtocolCommandContext,
 ): boolean {
   const { socket, safeSocketSend, runDetachedListenerTask } = context;
-  if (!isTopicListCommand(parsed)) return false;
+  if (!isTopicListCommand(parsed) && !isTopicMarkCommand(parsed)) return false;
 
   const command = parsed;
   runDetachedListenerTask("topics_protocol_command", async () => {
@@ -312,7 +467,12 @@ export function handleTopicsProtocolCommand(
         "listener_topics_send_failed",
         "listener_topics_protocol",
       );
-    await respondTopicList(command, getBackend(), send);
+    const backend = getBackend();
+    if (isTopicListCommand(command)) {
+      await respondTopicList(command, backend, send);
+      return;
+    }
+    await respondTopicMark(command, backend, send);
   });
   return true;
 }

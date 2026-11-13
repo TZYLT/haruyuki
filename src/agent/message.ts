@@ -29,6 +29,7 @@ import {
   waitForToolsetReady,
 } from "@/tools/manager";
 import type { PermissionModeState } from "@/tools/permission-mode-state";
+import { scrubMessageContentParts } from "@/tools/secret-substitution";
 import { isCloudApiShutdownRejection } from "@/utils/cloud-api-shutdown";
 import { debugLog, debugWarn, isDebugEnabled } from "@/utils/debug";
 import { ImageWorkerMissingError } from "@/utils/image-resize";
@@ -48,7 +49,7 @@ import {
   buildClientSkillsPayload,
   buildClientSkillsUpdateReminder,
 } from "./client-skills";
-import { getSkillSources } from "./context";
+import { getCurrentAgentId, getSkillSources } from "./context";
 import { parseRetryAfterHeaderMs } from "./turn-recovery-policy";
 
 const streamRequestStartTimes = new WeakMap<object, number>();
@@ -359,6 +360,54 @@ function resolveDreamActivityAgentId(input: {
 }
 
 /**
+ * The agent whose vault scopes this request's scrubbing. The listener and
+ * headless paths pass `opts.agentId`; the TUI sends through the ambient agent
+ * context, so fall back to it. A missing context means "no vault to scrub",
+ * never an error — this seam must not fail a send that would otherwise work.
+ */
+function resolveScrubAgentId(agentId?: string): string | undefined {
+  if (agentId) return agentId;
+  try {
+    return getCurrentAgentId();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * U-07 at the send seam: scrub vault and runtime credential values out of every
+ * user message's text parts before the request body is built. Non-text parts
+ * are returned untouched, and a message with nothing to redact keeps its
+ * original object so the request is unchanged when no secret is in play.
+ */
+function scrubOutgoingUserMessages(
+  messages: Array<MessageCreate | ApprovalCreate>,
+  agentId?: string,
+): Array<MessageCreate | ApprovalCreate> {
+  const scrubAgentId = resolveScrubAgentId(agentId);
+  let changed = false;
+  const scrubbed = messages.map((message) => {
+    if (!isUserMessageCreate(message)) return message;
+    const content = scrubMessageContentParts(message.content, scrubAgentId);
+    if (content === message.content) return message;
+    changed = true;
+    return { ...message, content };
+  });
+  return changed ? scrubbed : messages;
+}
+
+/**
+ * Narrow the outgoing union to a user message. `ApprovalCreate` carries neither
+ * `role` nor `content`, so the discriminant is the pair of properties being
+ * read rather than a cast.
+ */
+function isUserMessageCreate(
+  message: MessageCreate | ApprovalCreate,
+): message is MessageCreate {
+  return "role" in message && message.role === "user" && "content" in message;
+}
+
+/**
  * Keep the turn marked as in flight until its stream ends. The wrapper settles
  * on normal completion, error, early `return()` (the caller broke out of the
  * loop) and on the request's abort signal, so an abandoned stream cannot pin
@@ -473,9 +522,17 @@ export async function sendMessageStreamWithBackend(
     messages,
     opts.approvalNormalization,
   );
+  // U-07: a user turn must not carry a vault or runtime credential to the
+  // model. Scrub text parts here, after the canonical shape is fixed and
+  // before image normalization, so the request body and the transcript both
+  // see the redacted text. Non-text parts are never rewritten.
+  const scrubbedMessages = scrubOutgoingUserMessages(
+    canonicalMessages,
+    opts.agentId,
+  );
   let normalizedMessages: Array<MessageCreate | ApprovalCreate>;
   try {
-    normalizedMessages = await normalizeMessageImageParts(canonicalMessages, {
+    normalizedMessages = await normalizeMessageImageParts(scrubbedMessages, {
       failureModesByMessageOtid: opts.imageFailureModesByMessageOtid,
     });
   } catch (error) {

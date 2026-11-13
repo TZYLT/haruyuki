@@ -27,6 +27,7 @@ import {
   automatedUsageOutcomeOf,
   recordAutomatedTurnUsage,
 } from "@/usage/automated";
+import { recordHeadlessTurnUsage } from "@/usage/headless-turn-usage";
 import { installHeadlessStdoutGuard } from "@/utils/headless-stdout-guard";
 import {
   addToMessageQueue,
@@ -4802,6 +4803,15 @@ async function runBidirectionalMode(
           // than inventing a number.
           apiMs: 0,
           contextTokens: buffers.usage.contextTokens,
+        });
+        // B-01b: an interactive turn writes the same row; the tag gate spares a child.
+        await recordHeadlessTurnUsage({
+          agentId: agent.id,
+          conversationId,
+          model: effectiveModel ?? agent.llm_config?.model ?? null,
+          wallMs: durationMs,
+          cancelled: subtype === "interrupted",
+          buffers,
         });
 
         const resultMsg: ResultMessage = {

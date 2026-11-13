@@ -281,6 +281,36 @@ export function scrubAmbientSecrets(text: string, agentId?: string): string {
   return scrubSecretsFromString(text, {}, agentId);
 }
 
+/**
+ * Scrub one outgoing message's content, leaving non-text parts untouched. A
+ * user turn can carry a value the model must never see — pasted output, an
+ * env file dump, a secret the user typed by accident — so the send seam
+ * scrubs text the same way tool output is scrubbed. Non-text parts (images,
+ * file references) are returned as the same object, not a copy: they were
+ * never candidate carriers and must not be rewritten.
+ */
+export function scrubMessageContentParts<
+  T extends string | ReadonlyArray<unknown>,
+>(content: T, agentId?: string): T {
+  if (typeof content === "string") {
+    return scrubAmbientSecrets(content, agentId) as T;
+  }
+  const parts = content as ReadonlyArray<{ type?: string; text?: unknown }>;
+  let changed = false;
+  const scrubbed = parts.map((part) => {
+    if (!part || part.type !== "text" || typeof part.text !== "string") {
+      return part;
+    }
+    const text = scrubAmbientSecrets(part.text, agentId);
+    if (text === part.text) return part;
+    changed = true;
+    return { ...part, text };
+  });
+  // Keep the caller's array when nothing was redacted: the send seam compares
+  // references to decide whether the message needs rebuilding at all.
+  return (changed ? scrubbed : content) as T;
+}
+
 export interface SecretStreamScrubber {
   /** Scrub one chunk; may return "" while holding back a potential partial match. */
   push(chunk: string): string;
