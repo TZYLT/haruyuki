@@ -3,6 +3,7 @@
  * This is used when HARUYUKI_ENABLE_LSP is set
  */
 import { getCurrentWorkingDirectory } from "@/runtime-context";
+import { expandFilePath } from "@/utils/file-path";
 import { read as baseRead, type ToolReturnContent } from "./read.js";
 
 // Format a single diagnostic in opencode style: "ERROR [line:col] message"
@@ -61,13 +62,10 @@ export async function read_lsp(args: ReadLSPArgs): Promise<ReadLSPResult> {
   try {
     // Import LSP manager dynamically
     const { lspManager } = await import("@/lsp/manager.js");
-    const path = await import("node:path");
 
     // Resolve the path
     const userCwd = getCurrentWorkingDirectory();
-    const resolvedPath = path.default.isAbsolute(args.file_path)
-      ? args.file_path
-      : path.default.resolve(userCwd, args.file_path);
+    const resolvedPath = expandFilePath(args.file_path, userCwd);
 
     // Touch the file (opens it in LSP if not already open)
     await lspManager.touchFile(resolvedPath, false);

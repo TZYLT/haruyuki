@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import * as path from "node:path";
 import { promisify } from "node:util";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
+import { expandFilePath } from "@/utils/file-path";
 import { ensureRipgrep } from "./ripgrep-manager.js";
 import { LIMITS, truncateByChars } from "./truncation.js";
 import { validateRequiredParams } from "./validation.js";
@@ -86,12 +86,7 @@ export async function grep(args: GrepArgs): Promise<GrepResult> {
   if (glob) rgArgs.push("--glob", glob);
   if (multiline) rgArgs.push("-U", "--multiline-dotall");
   rgArgs.push(pattern);
-  if (searchPath)
-    rgArgs.push(
-      path.isAbsolute(searchPath)
-        ? searchPath
-        : path.resolve(userCwd, searchPath),
-    );
+  if (searchPath) rgArgs.push(expandFilePath(searchPath, userCwd));
   else rgArgs.push(userCwd);
 
   try {

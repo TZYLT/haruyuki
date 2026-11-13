@@ -9,6 +9,7 @@ import {
   isFileToolName,
   toolNameForPermissionCheck,
 } from "./canonical";
+import { expandPathArgs } from "./file-path-args";
 import { isPathWithin } from "./path-boundary";
 import {
   isReadOnlyShellCommand,
@@ -109,9 +110,15 @@ export function analyzeApprovalContext(
   const canonicalTool = canonicalToolName(
     toolNameForPermissionCheck(toolName, toolArgs),
   );
+  // Same expansion the checker used, so the suggested rule names the path the
+  // call actually opens rather than the literal `~` / `$VAR` token.
+  const expandedArgs = expandPathArgs(toolName, toolArgs, workingDirectory);
   const resolveFilePath = () => {
     const candidate =
-      toolArgs.file_path ?? toolArgs.path ?? toolArgs.notebook_path ?? "";
+      expandedArgs.file_path ??
+      expandedArgs.path ??
+      expandedArgs.notebook_path ??
+      "";
     return typeof candidate === "string" ? candidate : "";
   };
 
@@ -146,7 +153,9 @@ export function analyzeApprovalContext(
     case "Grep":
       return analyzeSearchApproval(
         canonicalTool,
-        typeof toolArgs.path === "string" ? toolArgs.path : workingDirectory,
+        typeof expandedArgs.path === "string"
+          ? expandedArgs.path
+          : workingDirectory,
         workingDirectory,
       );
 

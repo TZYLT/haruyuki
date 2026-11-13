@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
+import { expandFilePath } from "@/utils/file-path";
 import { read, type ToolReturnContent } from "./read";
 import { validateRequiredParams } from "./validation.js";
 
@@ -29,9 +30,7 @@ export async function view_image(
   validateRequiredParams(args, ["path"], "ViewImage");
 
   const userCwd = getCurrentWorkingDirectory();
-  const resolvedPath = path.isAbsolute(args.path)
-    ? args.path
-    : path.resolve(userCwd, args.path);
+  const resolvedPath = expandFilePath(args.path, userCwd);
 
   if (!isImageFile(resolvedPath)) {
     throw new Error(`Unsupported image file type: ${resolvedPath}`);

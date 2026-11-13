@@ -142,10 +142,24 @@ export async function resolveTopicConversationAccess(
 }
 
 /**
- * One marker, projected for the wire.
+ * One marker, projected for the wire (B-06b's contract).
  *
- * B-06b owns the boundary semantics of this projection and the block one below;
- * this mapping only renames fields so the list has a stable wire shape.
+ * Two rules this projection must not break:
+ *
+ * - `anchor_index` is passed in, never derived here. It is the context position
+ *   `listLocalTopics` already resolved against the in-context list
+ *   (`LocalTopicMarkerView.anchorIndex`), and this module holds no message list
+ *   to recompute it from — a client must never be handed a second opinion about
+ *   where a marker sits. `null` is a real answer: the anchor left the context
+ *   after a compaction (the `evicted` equivalent the topic index reports), or
+ *   the marker was written into an empty context. It is carried as `null`, not
+ *   dropped and not replaced by a sentinel such as `-1` or `0`.
+ * - `summary` is F-04's per-topic section. A marker without one omits the key
+ *   entirely rather than sending `null` or `""`: absent means "no section was
+ *   written", which is not the same fact as an empty section.
+ *
+ * Every other field is copied verbatim; absent internal values are never
+ * invented on the way out.
  */
 export function toTopicMarkerWire(
   marker: LocalTopicMarker,
@@ -162,7 +176,26 @@ export function toTopicMarkerWire(
   };
 }
 
-/** One block, projected for the wire. B-06b owns its boundary semantics. */
+/**
+ * One block, projected for the wire (B-06b's contract).
+ *
+ * The cut points are `listTopicBlocks`' decision — boundary rewinds, clamped
+ * markers and absorbed titles were settled there. This function renames and
+ * copies; it never recomputes a boundary or an index, because a second
+ * derivation would be a second answer to the same question.
+ *
+ * The two id fields mean different things and are deliberately not merged:
+ * `boundary_message_id` is the block's first message (where the block starts),
+ * while `anchor_message_id` is the message the marker that *ended* the block was
+ * written against (a display-time position, no older than the next boundary).
+ * Both name real transcript messages. The trailing open block has no ending
+ * marker, so its `anchor_message_id`/`marker_id`/`created_by` are `null` and
+ * `tagged_at` is omitted — the key list stays additive, never a fabricated
+ * value.
+ *
+ * `absorbed_titles` is copied so a client mutating its response cannot edit the
+ * backend's block.
+ */
 export function toTopicBlockWire(block: TopicBlock): TopicBlockWire {
   return {
     index: block.index,

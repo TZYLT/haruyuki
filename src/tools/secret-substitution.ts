@@ -55,14 +55,22 @@ export function extractSecretEnvFromCommand(
 }
 
 /**
- * Ambient values shorter than this are not redacted. Real runtime credentials
- * are long high-entropy strings; short placeholder values (common in dev and
- * test environments, e.g. LETTA_API_KEY=test) would otherwise redact ordinary
- * words out of tool output.
+ * Values shorter than this are not redacted, whatever their source: the
+ * inherited runtime environment, the persisted settings env, the Desktop
+ * access token, or an agent's vault. Real credentials are long high-entropy
+ * strings; short placeholder values (common in dev and test environments, e.g.
+ * LETTA_API_KEY=test or VAULT_TOKEN=abc) would otherwise redact ordinary words
+ * out of tool output.
  */
-const MIN_AMBIENT_SECRET_LENGTH = 8;
+const MIN_SECRET_VALUE_LENGTH = 8;
 
-interface AmbientSecretValue {
+/**
+ * One redaction entry: the placeholder name written into output (`NAME=<REDACTED>`)
+ * and the exact value that must never appear. Exported so callers that build
+ * their own redaction sets (A-06b's message seam) can pass entries around
+ * without re-deriving this shape.
+ */
+export interface SecretRedactionEntry {
   name: string;
   value: string;
 }
@@ -79,12 +87,12 @@ interface AmbientSecretValue {
  * (including the base64 git-credential encoding getShellEnv() places in
  * GIT_CONFIG_VALUE_* variables).
  */
-function collectAmbientSecretValues(): AmbientSecretValue[] {
-  const candidates: AmbientSecretValue[] = [];
+function collectAmbientSecretValues(): SecretRedactionEntry[] {
+  const candidates: SecretRedactionEntry[] = [];
   const seen = new Set<string>();
   const add = (name: string, value: string | undefined): void => {
     const trimmed = value?.trim();
-    if (!trimmed || trimmed.length < MIN_AMBIENT_SECRET_LENGTH) return;
+    if (!trimmed || trimmed.length < MIN_SECRET_VALUE_LENGTH) return;
     if (seen.has(trimmed)) return;
     seen.add(trimmed);
     candidates.push({ name, value: trimmed });
@@ -106,7 +114,7 @@ function collectAmbientSecretValues(): AmbientSecretValue[] {
   add("LETTA_API_KEY", desktopAccessToken);
   if (desktopAccessToken) {
     const trimmed = desktopAccessToken.trim();
-    if (trimmed.length >= MIN_AMBIENT_SECRET_LENGTH) {
+    if (trimmed.length >= MIN_SECRET_VALUE_LENGTH) {
       add("LETTA_API_KEY", Buffer.from(`letta:${trimmed}`).toString("base64"));
     }
   }
@@ -115,16 +123,63 @@ function collectAmbientSecretValues(): AmbientSecretValue[] {
 }
 
 /**
- * Merge ambient runtime auth values into an invocation's secret map. Names
- * colliding with invocation secrets are suffixed so a same-named agent secret
- * can never shadow the runtime credential out of the redaction set.
+ * The agent's vault values (see `loadSecrets`) as redaction entries, so output
+ * produced by a child process that prints its environment is scrubbed even
+ * when the command never referenced the secret. This is a cache read: the
+ * vault is hydrated by `initSecretsFromServer` at startup and by the
+ * `secret_apply` / mod-secret paths afterwards, and nothing here writes to the
+ * OS credential store or the storage file.
+ *
+ * A call with no resolvable agent (no explicit id, no agent context) returns an
+ * empty list rather than falling back to some other agent's vault.
+ *
+ * Entries are ordered by name so the redaction set is deterministic; both the
+ * replacement order (longer value first) and the output format are unchanged
+ * from the ambient-only behaviour.
+ */
+export function collectVaultSecretValues(
+  agentId?: string,
+): SecretRedactionEntry[] {
+  const vault = loadSecrets(agentId);
+  const candidates: SecretRedactionEntry[] = [];
+  const seen = new Set<string>();
+  for (const name of Object.keys(vault).sort()) {
+    const trimmed = vault[name]?.trim();
+    if (!trimmed || trimmed.length < MIN_SECRET_VALUE_LENGTH) continue;
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    candidates.push({ name, value: trimmed });
+  }
+  return candidates;
+}
+
+interface SecretRedactionSources {
+  /** Extra redaction sources, consulted after the ambient credentials and
+   *  before the invocation's own secrets. */
+  readonly pending?: readonly SecretRedactionEntry[];
+}
+
+/**
+ * Merge the ambient runtime auth values and the agent's vault values into an
+ * invocation's secret map.
+ *
+ * Precedence is invocation secrets, then vault entries, then ambient runtime
+ * auth: dropping one of the first two never removes a value the caller or the
+ * vault contributed. Names colliding with invocation secrets are suffixed so a
+ * same-named agent secret can never shadow the runtime credential out of the
+ * redaction set.
  */
 function mergeAmbientSecrets(
   secrets: Readonly<Record<string, string>>,
+  sources?: SecretRedactionSources,
 ): Record<string, string> {
   const merged: Record<string, string> = {};
   const knownValues = new Set(Object.values(secrets));
-  for (const { name, value } of collectAmbientSecretValues()) {
+  const candidates = [
+    ...collectAmbientSecretValues(),
+    ...(sources?.pending ?? []),
+  ];
+  for (const { name, value } of candidates) {
     // A launch-time snapshot may already contain this value. Keep its original
     // placeholder name instead of adding a second, suffixed copy.
     if (knownValues.has(value)) continue;
@@ -141,23 +196,46 @@ function mergeAmbientSecrets(
 }
 
 /**
- * Capture the ambient credentials visible when a tool or child process starts.
- * Keep this map with the invocation: ambient auth may rotate before its output
- * is returned, saved to a file, or sent in a completion notification.
+ * The full redaction map for one invocation: invocation secrets, then the
+ * agent's vault, then the ambient runtime credentials. The vault is read once
+ * per merge from the secrets cache, so a scrubber built from this map never
+ * re-reads storage per chunk.
  */
-export function captureSecretRedactions(
-  secrets: Readonly<Record<string, string>> = {},
+function mergeWithVault(
+  secrets: Readonly<Record<string, string>>,
+  agentId?: string,
 ): Record<string, string> {
-  return mergeAmbientSecrets(secrets);
+  return mergeAmbientSecrets(secrets, {
+    pending: collectVaultSecretValues(agentId),
+  });
 }
 
 /**
- * The ambient runtime auth values as a name → value record, for redaction
- * systems (e.g. mod tool output) that keep their own secret maps instead of
- * calling scrubSecretsFromString.
+ * Capture the ambient credentials and the agent's vault values visible when a
+ * tool or child process starts. Keep this map with the invocation: ambient auth
+ * may rotate before its output is returned, saved to a file, or sent in a
+ * completion notification.
+ *
+ * `agentId` scopes the vault read; omitting it uses the current agent context,
+ * which is what the TUI, headless and listener paths already have set. Tool
+ * call sites should pass it explicitly once they have one (A-06b).
  */
-export function getAmbientRedactionSecrets(): Record<string, string> {
-  return mergeAmbientSecrets({});
+export function captureSecretRedactions(
+  secrets: Readonly<Record<string, string>> = {},
+  agentId?: string,
+): Record<string, string> {
+  return mergeWithVault(secrets, agentId);
+}
+
+/**
+ * The ambient runtime auth and vault values as a name → value record, for
+ * redaction systems (e.g. mod tool output) that keep their own secret maps
+ * instead of calling scrubSecretsFromString.
+ */
+export function getAmbientRedactionSecrets(
+  agentId?: string,
+): Record<string, string> {
+  return mergeWithVault({}, agentId);
 }
 
 function scrubWithEntries(
@@ -179,22 +257,28 @@ function scrubWithEntries(
  * Scrub the supplied secret values from a string, replacing them with an
  * explicit placeholder that makes it unambiguous to the LLM that the value is
  * hidden. Ambient runtime auth values (at minimum the effective LETTA_API_KEY)
- * are always scrubbed as well, even when the caller passes no secrets.
+ * and the agent's vault values are always scrubbed as well, even when the
+ * caller passes no secrets. The replacement format is `NAME=<REDACTED>`.
  */
 export function scrubSecretsFromString(
   input: string,
   secrets: Readonly<Record<string, string>>,
+  agentId?: string,
 ): string {
-  return scrubWithEntries(input, Object.entries(mergeAmbientSecrets(secrets)));
+  return scrubWithEntries(
+    input,
+    Object.entries(mergeWithVault(secrets, agentId)),
+  );
 }
 
 /**
- * Scrub only the ambient runtime auth values from a string. For text produced
- * by hook or mod code — user-configured commands whose children inherit the
- * runtime environment — rather than by a shell tool invocation.
+ * Scrub only the always-on values — ambient runtime auth and the agent's vault —
+ * from a string. For text produced by hook or mod code, user-configured
+ * commands whose children inherit the runtime environment, rather than by a
+ * shell tool invocation.
  */
-export function scrubAmbientSecrets(text: string): string {
-  return scrubSecretsFromString(text, {});
+export function scrubAmbientSecrets(text: string, agentId?: string): string {
+  return scrubSecretsFromString(text, {}, agentId);
 }
 
 export interface SecretStreamScrubber {
@@ -232,11 +316,15 @@ function secretPrefixSuffixLength(
  * split across two stream chunks; this scrubber holds back any trailing bytes
  * that could be the beginning of a secret and emits them once later chunks
  * (or flush()) prove whether the match completes.
+ *
+ * The redaction map (invocation secrets + vault + ambient) is built once here,
+ * not per chunk, so a long-running stream does not re-read the vault.
  */
 export function createSecretStreamScrubber(
   secrets: Readonly<Record<string, string>> = {},
+  agentId?: string,
 ): SecretStreamScrubber {
-  const entries = Object.entries(mergeAmbientSecrets(secrets)).filter(
+  const entries = Object.entries(mergeWithVault(secrets, agentId)).filter(
     ([, value]) => value.length > 0,
   );
   const values = entries.map(([, value]) => value);
@@ -287,10 +375,11 @@ export function createScrubbedOutputStreamer(
   secrets: Readonly<Record<string, string>>,
   emit: (chunk: string, stream: "stdout" | "stderr") => void,
   transformChunk?: (chunk: string) => string,
+  agentId?: string,
 ): ScrubbedOutputStreamer {
   const scrubbers = {
-    stdout: createSecretStreamScrubber(secrets),
-    stderr: createSecretStreamScrubber(secrets),
+    stdout: createSecretStreamScrubber(secrets, agentId),
+    stderr: createSecretStreamScrubber(secrets, agentId),
   };
   return {
     onOutput(chunk, stream) {
@@ -312,8 +401,9 @@ function sanitizeText(
   text: string,
   secrets: Readonly<Record<string, string>>,
   stripAnsiEscapes: boolean,
+  agentId?: string,
 ): string {
-  const scrubbed = scrubSecretsFromString(text, secrets);
+  const scrubbed = scrubSecretsFromString(text, secrets, agentId);
   return stripAnsiEscapes ? stripAnsi(scrubbed) : scrubbed;
 }
 
@@ -327,13 +417,17 @@ export function sanitizeToolReturnContent<
   content: T,
   secrets: Readonly<Record<string, string>>,
   stripAnsiEscapes: boolean,
+  agentId?: string,
 ): T {
   if (typeof content === "string") {
-    return sanitizeText(content, secrets, stripAnsiEscapes) as T;
+    return sanitizeText(content, secrets, stripAnsiEscapes, agentId) as T;
   }
   return content.map((block) =>
     block.type === "text" && typeof block.text === "string"
-      ? { ...block, text: sanitizeText(block.text, secrets, stripAnsiEscapes) }
+      ? {
+          ...block,
+          text: sanitizeText(block.text, secrets, stripAnsiEscapes, agentId),
+        }
       : block,
   ) as T;
 }
@@ -343,11 +437,12 @@ export function sanitizeOutputLines(
   lines: string[],
   secrets: Readonly<Record<string, string>>,
   stripAnsiEscapes: boolean,
+  agentId?: string,
 ): void {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line !== undefined) {
-      lines[i] = sanitizeText(line, secrets, stripAnsiEscapes);
+      lines[i] = sanitizeText(line, secrets, stripAnsiEscapes, agentId);
     }
   }
 }

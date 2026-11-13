@@ -20,6 +20,8 @@ import {
   releaseToolExecutionContext,
 } from "@/tools/manager";
 import {
+  captureSecretRedactions,
+  collectVaultSecretValues,
   createSecretStreamScrubber,
   extractSecretEnvFromCommand,
   getAmbientRedactionSecrets,
@@ -219,6 +221,166 @@ if (!content.includes("=")) {
 }
 process.stdout.write("parsed ok\\n");
 `;
+
+/**
+ * Vault containment (U-07). Agent secrets live in a per-agent vault hydrated
+ * into the secrets cache; before this, the redaction set only ever merged the
+ * ambient runtime auth, so a child that printed an inherited vault variable
+ * leaked it even though $NAME was configured. Values shorter than eight
+ * characters stay out of the set, same rule as the ambient credentials.
+ */
+const VAULT_AGENT_ID = "agent-secret-substitution-vault";
+const VAULT_SECRET_NAME = "VAULT_SERVICE_TOKEN";
+const VAULT_VALUE = "vault-service-token-0123456789abcdef";
+const VAULT_PLACEHOLDER = `${VAULT_SECRET_NAME}=<REDACTED>`;
+
+describe("vault secret redaction", () => {
+  const originalKey = process.env.LETTA_API_KEY;
+
+  beforeEach(() => {
+    // Keep the ambient side inert so the vault assertions below cannot pass
+    // because the ambient key happened to match.
+    process.env.LETTA_API_KEY = "short";
+  });
+
+  afterEach(() => {
+    clearSecretsCache(VAULT_AGENT_ID);
+    if (originalKey === undefined) {
+      delete process.env.LETTA_API_KEY;
+    } else {
+      process.env.LETTA_API_KEY = originalKey;
+    }
+  });
+
+  test("collectVaultSecretValues reads the cache for the given agent", () => {
+    __testSeedSecretsCache(VAULT_AGENT_ID, {
+      [VAULT_SECRET_NAME]: VAULT_VALUE,
+    });
+    __testSeedSecretsCache("some-other-agent", {
+      [VAULT_SECRET_NAME]: "another-agents-value-9876543210",
+    });
+
+    expect(collectVaultSecretValues(VAULT_AGENT_ID)).toEqual([
+      { name: VAULT_SECRET_NAME, value: VAULT_VALUE },
+    ]);
+    expect(collectVaultSecretValues("no-such-agent")).toEqual([]);
+  });
+
+  test("collectVaultSecretValues skips values shorter than eight characters", () => {
+    __testSeedSecretsCache(VAULT_AGENT_ID, {
+      LOOSE_SHORT: "abc1234",
+      LOOSE_BLANK: "        ",
+      KEPT: VAULT_VALUE,
+    });
+
+    expect(collectVaultSecretValues(VAULT_AGENT_ID)).toEqual([
+      { name: "KEPT", value: VAULT_VALUE },
+    ]);
+  });
+
+  test("vault values are redacted even when the command never referenced them", () => {
+    __testSeedSecretsCache(VAULT_AGENT_ID, {
+      [VAULT_SECRET_NAME]: VAULT_VALUE,
+    });
+
+    const scrubbed = scrubSecretsFromString(
+      `prefix ${VAULT_VALUE} suffix`,
+      {},
+      VAULT_AGENT_ID,
+    );
+    expect(scrubbed).toBe(`prefix ${VAULT_PLACEHOLDER} suffix`);
+  });
+
+  test("captureSecretRedactions merges ambient and vault values together", () => {
+    process.env.LETTA_API_KEY = AMBIENT_SENTINEL;
+    __testSeedSecretsCache(VAULT_AGENT_ID, {
+      [VAULT_SECRET_NAME]: VAULT_VALUE,
+    });
+
+    const redactions = captureSecretRedactions({}, VAULT_AGENT_ID);
+    expect(Object.values(redactions)).toContain(AMBIENT_SENTINEL);
+    expect(Object.values(redactions)).toContain(VAULT_VALUE);
+    expect(redactions.LETTA_API_KEY).toBe(AMBIENT_SENTINEL);
+    expect(redactions[VAULT_SECRET_NAME]).toBe(VAULT_VALUE);
+  });
+
+  test("ambient and vault values are both scrubbed in one pass", () => {
+    process.env.LETTA_API_KEY = AMBIENT_SENTINEL;
+    __testSeedSecretsCache(VAULT_AGENT_ID, {
+      [VAULT_SECRET_NAME]: VAULT_VALUE,
+    });
+
+    const scrubbed = scrubSecretsFromString(
+      `${AMBIENT_SENTINEL} then ${VAULT_VALUE}`,
+      {},
+      VAULT_AGENT_ID,
+    );
+    expect(scrubbed).toBe(`${AMBIENT_PLACEHOLDER} then ${VAULT_PLACEHOLDER}`);
+  });
+
+  test("a short vault value is never redacted", () => {
+    __testSeedSecretsCache(VAULT_AGENT_ID, { SHORT_ONE: "abc1234" });
+
+    expect(
+      scrubSecretsFromString("a abc1234 word stays", {}, VAULT_AGENT_ID),
+    ).toBe("a abc1234 word stays");
+  });
+
+  test("vault redaction does not change the ambient placeholder format", () => {
+    process.env.LETTA_API_KEY = "short";
+    expect(
+      scrubSecretsFromString(`x ${AMBIENT_SENTINEL} y`, {}, VAULT_AGENT_ID),
+    ).toBe(`x ${AMBIENT_SENTINEL} y`);
+
+    process.env.LETTA_API_KEY = AMBIENT_SENTINEL;
+    expect(scrubSecretsFromString(`x ${AMBIENT_SENTINEL} y`, {})).toBe(
+      "x LETTA_API_KEY=<REDACTED> y",
+    );
+    // Reading a vault must not alter the golden ambient output.
+    expect(
+      scrubSecretsFromString(`x ${AMBIENT_SENTINEL} y`, {}, VAULT_AGENT_ID),
+    ).toBe("x LETTA_API_KEY=<REDACTED> y");
+  });
+
+  test("agent secrets win over the vault without losing either value", () => {
+    __testSeedSecretsCache(VAULT_AGENT_ID, {
+      [VAULT_SECRET_NAME]: VAULT_VALUE,
+    });
+
+    const scrubbed = scrubSecretsFromString(
+      `${VAULT_VALUE} and agent-owned-value-1234567890`,
+      {
+        [VAULT_SECRET_NAME]: "agent-owned-value-1234567890",
+      },
+      VAULT_AGENT_ID,
+    );
+    expect(scrubbed).not.toContain(VAULT_VALUE);
+    expect(scrubbed).not.toContain("agent-owned-value-1234567890");
+    // The invocation secret keeps its own name; the vault copy is suffixed.
+    expect(scrubbed).toContain(VAULT_PLACEHOLDER);
+    expect(scrubbed).toContain(`${VAULT_SECRET_NAME} (2)=<REDACTED>`);
+  });
+
+  test("the stream scrubber covers vault values split at every chunk boundary", () => {
+    __testSeedSecretsCache(VAULT_AGENT_ID, {
+      [VAULT_SECRET_NAME]: VAULT_VALUE,
+    });
+
+    const full = `noise before ${VAULT_VALUE} noise after`;
+    const expected = scrubSecretsFromString(full, {}, VAULT_AGENT_ID);
+    expect(expected).toBe(`noise before ${VAULT_PLACEHOLDER} noise after`);
+
+    for (let i = 0; i <= full.length; i++) {
+      const scrubber = createSecretStreamScrubber({}, VAULT_AGENT_ID);
+      const streamed =
+        scrubber.push(full.slice(0, i)) +
+        scrubber.push(full.slice(i)) +
+        scrubber.flush();
+      expect(streamed).not.toContain(VAULT_VALUE);
+      expect(streamed).toBe(expected);
+    }
+  });
+});
 
 describe("ambient runtime credential redaction", () => {
   const originalKey = process.env.LETTA_API_KEY;

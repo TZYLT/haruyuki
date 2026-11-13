@@ -19,6 +19,15 @@ import type { Backend } from "@/backend";
 import { __testSetBackend } from "@/backend";
 import { FakeHeadlessBackend } from "@/backend/dev/fake-headless-backend";
 import { LocalBackend } from "@/backend/local/local-backend";
+import type { LocalMessage } from "@/backend/local/local-message";
+import {
+  type LocalTopicTrimPorts,
+  listLocalTopics,
+} from "@/backend/local/local-topic-trim";
+import {
+  type LocalTopicMarker,
+  listTopicBlocks,
+} from "@/backend/local/topic-compaction";
 import { isTopicListCommand } from "@/websocket/listener/topic-protocol-inbound";
 import {
   handleTopicsProtocolCommand,
@@ -26,6 +35,8 @@ import {
   respondTopicList,
   TOPIC_CONVERSATION_NOT_FOUND_TEXT,
   TOPIC_CONVERSATION_UNVERIFIED_TEXT,
+  toTopicBlockWire,
+  toTopicMarkerWire,
 } from "./topics";
 
 const previousHaruyukiHome = process.env.HARUYUKI_HOME;
@@ -310,5 +321,211 @@ describe("resolveTopicConversationAccess", () => {
     expect(
       await resolveTopicConversationAccess(backend, "default", "a"),
     ).toEqual({ status: "found", hidden: false, agentId: "a" });
+  });
+});
+
+/**
+ * B-06b · the two projections.
+ *
+ * Where the cut points come from is `listTopicBlocks`' subject (covered by
+ * `topic-compaction.test.ts`); what these cases pin is the wire contract on top
+ * of them: a marker's boundary and its ending marker's anchor are two different
+ * real message ids, an `anchor_index` of `null` (the evicted equivalent) travels
+ * as `null` instead of being dropped or sentinelled, an absent `summary` is
+ * omitted rather than invented, and no compaction-picker value rides along.
+ */
+describe("topic projections", () => {
+  function message(id: string, role: "user" | "assistant"): LocalMessage {
+    return {
+      id,
+      role,
+      content: [{ type: "text", text: id }],
+      timestamp: 0,
+    } as LocalMessage;
+  }
+
+  /** `turns` turns of two messages: `u1, a1, u2, a2, …` (index `2n-2`/`2n-1`). */
+  function conversation(turns: number): LocalMessage[] {
+    const messages: LocalMessage[] = [];
+    for (let turn = 1; turn <= turns; turn += 1) {
+      messages.push(
+        message(`u${turn}`, "user"),
+        message(`a${turn}`, "assistant"),
+      );
+    }
+    return messages;
+  }
+
+  function marker(
+    id: string,
+    title: string,
+    anchorMessageId: string,
+  ): LocalTopicMarker {
+    return {
+      id,
+      title,
+      createdBy: "agent",
+      anchorMessageId,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+  }
+
+  test("a marker without a section omits summary and carries a null anchor index", () => {
+    const wire = toTopicMarkerWire(marker("t1", "Alpha", "a6"), null);
+
+    // Every declared field is present, and `summary` is not: the key list is
+    // additive, so "no section was written" never masquerades as an empty one.
+    expect(wire).toEqual({
+      id: "t1",
+      title: "Alpha",
+      created_by: "agent",
+      anchor_message_id: "a6",
+      anchor_index: null,
+      created_at: "2026-01-01T00:00:00.000Z",
+    });
+    expect(wire).not.toHaveProperty("summary");
+  });
+
+  test("a section and a live anchor index both survive the projection", () => {
+    const wire = toTopicMarkerWire(
+      { ...marker("t2", "Beta", "a10"), summary: "### Beta" },
+      19,
+    );
+
+    expect(wire.summary).toBe("### Beta");
+    // `0` is a live position, not "missing": only `null` means evicted.
+    expect(wire.anchor_index).toBe(19);
+    expect(toTopicMarkerWire(marker("t3", "Gamma", "u1"), 0).anchor_index).toBe(
+      0,
+    );
+  });
+
+  test("two markers cut the context into blocks whose boundary and anchor ids differ", () => {
+    const messages = conversation(10);
+    const blocks = listTopicBlocks(messages, [
+      marker("t1", "Alpha", "a6"),
+      marker("t2", "Beta", "a10"),
+    ]).map(toTopicBlockWire);
+    const messageIds = new Set(messages.map((entry) => entry.id));
+
+    // Two marked boundaries plus the trailing open topic: the block count is
+    // decided by `listTopicBlocks`, so the wire can only report what it decided.
+    expect(blocks).toHaveLength(3);
+    expect(blocks.map((block) => block.title)).toEqual(["Alpha", "Beta", null]);
+    expect(blocks.map((block) => block.index)).toEqual([1, 2, 3]);
+
+    for (const block of blocks) {
+      expect(messageIds.has(block.boundary_message_id)).toBe(true);
+      expect(block.end_index).toBeGreaterThan(block.start_index);
+      if (block.marker_id === null) continue;
+      expect(block.anchor_message_id).not.toBeNull();
+      expect(messageIds.has(block.anchor_message_id ?? "")).toBe(true);
+      // The marker names where the topic *ended* being written; the block starts
+      // at the earlier, effective boundary. Same value would mean a recompute.
+      expect(block.boundary_message_id).not.toBe(block.anchor_message_id);
+    }
+
+    // The trailing block has no ending marker: the keys that describe one are
+    // null or absent, never filled in.
+    const trailing = blocks.at(-1);
+    expect(trailing?.marker_id).toBeNull();
+    expect(trailing?.created_by).toBeNull();
+    expect(trailing?.anchor_message_id).toBeNull();
+    expect(trailing).not.toHaveProperty("tagged_at");
+    expect(trailing?.absorbed_titles).toEqual([]);
+    // A marked block does carry its marker's write time.
+    expect(blocks[0]?.tagged_at).toBe("2026-01-01T00:00:00.000Z");
+  });
+
+  test("an evicted anchor reaches the wire as null, with its id intact", () => {
+    const ports: LocalTopicTrimPorts = {
+      resolveAgentId: () => "agent-1",
+      listMessages: () => conversation(6),
+      // The second marker's anchor was folded away by a compaction: `listTopics`
+      // is what decides that, so this is the value the projection must carry.
+      readMarkers: () => [
+        marker("t1", "Alpha", "a6"),
+        marker("t2", "Trimmed away", "gone-from-context"),
+      ],
+      contextWindow: () => undefined,
+      compactionSettings: () => ({ slidingWindowPercentage: 0.3 }),
+      rewrite: () => {
+        throw new Error("the topic list never writes");
+      },
+      refreshFrozenPrefix: async () => {
+        throw new Error("the topic list never rewrites");
+      },
+    };
+    const list = listLocalTopics(ports, { conversationId: "default" });
+    const wire = list.markers.map((view) =>
+      toTopicMarkerWire(view.marker, view.anchorIndex),
+    );
+
+    expect(wire.map((entry) => entry.anchor_index).slice(0, 2)).toEqual([
+      11,
+      null,
+    ]);
+    // `null` is the evicted marker's position, not its identity: the anchor id
+    // it was written against is still reported verbatim.
+    expect(wire[1]?.anchor_message_id).toBe("gone-from-context");
+    expect(wire[1]?.title).toBe("Trimmed away");
+    expect(wire[1]).not.toHaveProperty("summary");
+  });
+
+  test("topic_list end to end: two marks, real message ids, no picker values", async () => {
+    const { backend, agentId } = await localFixture();
+    for (const content of ["one", "two", "three", "four", "five"]) {
+      await sendOneTurn(backend, agentId, "default", content);
+    }
+    backend.markTopic({
+      conversationId: "default",
+      agentId,
+      title: "First",
+      createdBy: "user",
+    });
+    await sendOneTurn(backend, agentId, "default", "six");
+    backend.markTopic({
+      conversationId: "default",
+      agentId,
+      title: "Second",
+      createdBy: "user",
+    });
+    const { send, sent } = collector();
+
+    await respondTopicList(topicListCommand("default", agentId), backend, send);
+
+    const response = sent.at(-1);
+    const markers = response?.markers as Array<Record<string, unknown>>;
+    const blocks = response?.blocks as Array<Record<string, unknown>>;
+
+    expect(markers.map((entry) => entry.title)).toEqual(["First", "Second"]);
+    expect(markers.map((entry) => typeof entry.anchor_message_id)).toEqual([
+      "string",
+      "string",
+    ]);
+    // Both anchors are still in the context, so neither index is null — and an
+    // index, not a sentinel, is what a client reads.
+    expect(markers.map((entry) => typeof entry.anchor_index)).toEqual([
+      "number",
+      "number",
+    ]);
+    expect(markers.every((entry) => !("summary" in entry))).toBe(true);
+
+    expect(blocks.length).toBeGreaterThanOrEqual(2);
+    expect(blocks.length).toBeLessThanOrEqual(3);
+    const anchorIds = new Set(markers.map((entry) => entry.anchor_message_id));
+    for (const block of blocks) {
+      expect(typeof block.boundary_message_id).toBe("string");
+      if (block.marker_id === null) {
+        expect(block.anchor_message_id).toBeNull();
+        continue;
+      }
+      expect(block.boundary_message_id).not.toBe(block.anchor_message_id);
+      expect(anchorIds.has(block.anchor_message_id)).toBe(true);
+    }
+
+    expect(response).not.toHaveProperty("retention_cap_tokens");
+    expect(response).not.toHaveProperty("suggested_block_index");
+    expect(response).not.toHaveProperty("context_window");
   });
 });

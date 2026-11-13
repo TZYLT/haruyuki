@@ -133,4 +133,18 @@ describe("LS tool", () => {
       }),
     ).rejects.toThrow(/must be an array/);
   });
+
+  test("lists a directory named by a variable (A-02)", async () => {
+    testDir = new TestDirectory();
+    testDir.createFile("env-marker.txt", "");
+    const previous = process.env.HARUYUKI_A02_LIST_DIR;
+    process.env.HARUYUKI_A02_LIST_DIR = testDir.path;
+    try {
+      const result = await ls({ path: "$HARUYUKI_A02_LIST_DIR" });
+      expect(result.content[0]?.text).toContain("env-marker.txt");
+    } finally {
+      if (previous === undefined) delete process.env.HARUYUKI_A02_LIST_DIR;
+      else process.env.HARUYUKI_A02_LIST_DIR = previous;
+    }
+  });
 });

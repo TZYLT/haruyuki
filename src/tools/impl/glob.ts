@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import * as path from "node:path";
 import { promisify } from "node:util";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
+import { expandFilePath } from "@/utils/file-path";
 import { ensureRipgrep } from "./ripgrep-manager.js";
 import { LIMITS, truncateArray } from "./truncation.js";
 import { validateRequiredParams } from "./validation.js";
@@ -61,11 +61,7 @@ export async function glob(args: GlobArgs): Promise<GlobResult> {
     );
   }
 
-  const baseDir = searchPath
-    ? path.isAbsolute(searchPath)
-      ? searchPath
-      : path.resolve(userCwd, searchPath)
-    : userCwd;
+  const baseDir = searchPath ? expandFilePath(searchPath, userCwd) : userCwd;
 
   // Build ripgrep args for file listing
   // --files: list files instead of searching content

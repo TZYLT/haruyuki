@@ -1,8 +1,9 @@
 import { readdir, stat } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { join } from "node:path";
 import picomatch from "picomatch";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import LSSchema from "@/tools/schemas/LS.json";
+import { expandFilePath } from "@/utils/file-path";
 import { LIMITS } from "./truncation.js";
 import { validateParamTypes, validateRequiredParams } from "./validation.js";
 
@@ -27,9 +28,7 @@ export async function ls(
   );
   const { path: inputPath, ignore = [] } = args;
   const userCwd = getCurrentWorkingDirectory();
-  const dirPath = isAbsolute(inputPath)
-    ? inputPath
-    : resolve(userCwd, inputPath);
+  const dirPath = expandFilePath(inputPath, userCwd);
   try {
     const items = await readdir(dirPath);
     const filteredItems = items.filter(

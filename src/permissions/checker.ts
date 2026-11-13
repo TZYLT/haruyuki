@@ -29,6 +29,7 @@ import {
 import { cliPermissions } from "./cli-permissions-instance";
 import { evaluateCrossAgentGuard, extractFilePath } from "./cross-agent-guard";
 import { DREAM_AUTO_ALLOW_TOOL_NAMES, isDreamRun } from "./dream-run-guard";
+import { expandPathArgs, redactPathSecrets } from "./file-path-args";
 import {
   type MatcherOptions,
   matchesBashPattern,
@@ -131,11 +132,13 @@ export function checkPermission(
   agentId?: string,
   modTools: Map<string, ModToolDefinition> = getAvailableModToolsRegistry(),
 ): PermissionCheckResult {
+  // Expand once: the sandbox, both guards, the matcher and the tool judge one path.
+  const expandedArgs = expandPathArgs(toolName, toolArgs, workingDirectory);
   const engine: PermissionEngine = isPermissionsV2Enabled() ? "v2" : "v1";
   const primary = checkPermissionForEngine(
     engine,
     toolName,
-    toolArgs,
+    expandedArgs,
     permissions,
     workingDirectory,
     modeState,
@@ -150,16 +153,16 @@ export function checkPermission(
       ...result,
       trace: primary.trace,
     };
-    console.error(
-      `[permissions] trace ${JSON.stringify({
-        toolName,
-        engine,
-        decision: primary.result.decision,
-        matchedRule: primary.result.matchedRule,
-        query: primary.trace.query,
-        events: primary.trace.events,
-      })}`,
-    );
+    const tracePayload = JSON.stringify({
+      toolName,
+      engine,
+      decision: primary.result.decision,
+      matchedRule: primary.result.matchedRule,
+      query: primary.trace.query,
+      events: primary.trace.events,
+    });
+    // A `$VAR` argument can expand to a credential; mask it before stderr.
+    console.error(`[permissions] trace ${redactPathSecrets(tracePayload)}`);
   }
 
   if (envFlagEnabled("HARUYUKI_PERMISSIONS_DUAL_EVAL")) {
@@ -167,7 +170,7 @@ export function checkPermission(
     const shadow = checkPermissionForEngine(
       shadowEngine,
       toolName,
-      toolArgs,
+      expandedArgs,
       permissions,
       workingDirectory,
       modeState,

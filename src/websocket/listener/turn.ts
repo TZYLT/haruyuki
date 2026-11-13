@@ -9,6 +9,7 @@ import {
 } from "@/agent/chatgpt-plan-rotation";
 import { getResumeDataFromBackend } from "@/agent/check-approval";
 import { getStreamToolContextId } from "@/agent/message";
+import { SessionStats } from "@/agent/stats";
 import {
   getRetryDelayMs,
   isEmptyResponseRetryable,
@@ -85,6 +86,7 @@ import { setTurnLoopStatus } from "./turn-status";
 import { drainTurnStreamWithEmission } from "./turn-stream";
 import { buildTurnUsage, finishListenerTurn } from "./turn-terminal";
 import { seedInboundUserTranscriptLines } from "./turn-transcript";
+import { accumulateListenerTurnUsage } from "./turn-usage-record";
 import type { ConversationRuntime, IncomingMessage } from "./types";
 
 export async function handleIncomingMessage(
@@ -172,6 +174,11 @@ async function handleIncomingMessageInner(
   const turnAbortSignal = turnLease.signal;
   let finalizedByThisInvocation = false;
   const buffers = createBuffers(agentId ?? undefined);
+  // The turn's own totals, for the usage ledger: a session-level accumulator that
+  // the drain loop folds into and `turn-usage-record.ts` writes from once.
+  const turnStats = new SessionStats();
+  const turnStartedAtMs = performance.now();
+  let turnModel: string | null = null;
   const noteFinalization = (
     transition: ReturnType<typeof finishListenerTurn>,
   ) => {
@@ -195,6 +202,19 @@ async function handleIncomingMessageInner(
         ...(runtime.executionSettings
           ? { usage: buildTurnUsage(buffers.usage) }
           : {}),
+        // Unconditional, unlike the wire `usage` above: the ledger row is written
+        // for every turn whether or not the runtime carries execution settings.
+        // Only after `transition.finished` does the terminal layer write it, so a
+        // stale or duplicate finalizer still records nothing.
+        ledgerUsage: {
+          agentId: agentId ?? null,
+          conversationId,
+          model: turnModel,
+          stopReason: options.stopReason,
+          wallMs: performance.now() - turnStartedAtMs,
+          stats: turnStats,
+          usage: buildTurnUsage(buffers.usage),
+        },
       }),
     );
   const finishIfInterrupted = (runId?: string | null): boolean => {
@@ -281,6 +301,7 @@ async function handleIncomingMessageInner(
     let turnInput = setup.turnInput;
     const inboundUserTranscriptLines = setup.inboundUserTranscriptLines;
     const overrideModel = setup.overrideModel;
+    turnModel = overrideModel ?? null;
     let pendingNormalizationInterruptedToolCallIds =
       setup.pendingNormalizationInterruptedToolCallIds;
     const initial = await startTurnInput({
@@ -344,6 +365,7 @@ async function handleIncomingMessageInner(
       );
       const result = drained.result;
       runId = drained.runId;
+      accumulateListenerTurnUsage(turnStats, buffers, result);
 
       const stopReason = result.stopReason;
       const approvals = result.approvals || [];

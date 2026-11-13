@@ -28,7 +28,15 @@ const seededSecrets = {
   PASSWORD: "he$$o",
   TOKEN: "$foo$bar",
   BACKTICK: "`whoami`",
-  PROFILE: "haruyuki",
+  // Vault values now enter the redaction set whether or not the command
+  // references `$PROFILE` (U-07 / D21-B), so this fixture must be a
+  // credential-shaped value: a low-entropy word here would make the shell
+  // redact ordinary text. The short-value exemption is covered separately by
+  // SHORT_PROFILE below.
+  PROFILE: "profile-value-8f3a2b1c",
+  // Four characters, under the eight-character floor: vault values this short
+  // stay out of the redaction set on purpose, so they must survive scrubbing.
+  SHORT_PROFILE: "prof",
 } as const;
 
 afterEach(() => {
@@ -149,7 +157,13 @@ describe("shell secret execution", () => {
     expectLiteralSecrets(result.content[0]?.text ?? "");
   });
 
-  test("does not scrub an unused low-entropy secret", async () => {
+  // U-07 / D21-B: every vault value of at least eight characters joins the
+  // redaction set for the invocation, whether or not the command references it.
+  // This replaces the older "does not scrub an unused low-entropy secret"
+  // expectation, which assumed an unreferenced value was never redacted; that
+  // assumption is exactly what U-07 overturns. The short-value exemption is a
+  // separate, still-current contract, so both halves are pinned here.
+  test("scrubs an unreferenced vault secret but leaves a short one alone", async () => {
     await seedSecrets();
     const context = await prepareToolExecutionContextForSpecificTools(
       ["Bash"],
@@ -163,21 +177,26 @@ describe("shell secret execution", () => {
     );
 
     try {
+      // The command prints the values literally and never expands $PROFILE or
+      // $SHORT_PROFILE, so any scrubbing below comes from the vault-wide set.
       const command =
         process.platform === "win32"
-          ? "Write-Output haruyuki"
-          : "printf haruyuki";
+          ? `Write-Output ${seededSecrets.PROFILE}; Write-Output ${seededSecrets.SHORT_PROFILE}`
+          : `printf '%s\\n%s' '${seededSecrets.PROFILE}' '${seededSecrets.SHORT_PROFILE}'`;
       const result = await executeTool(
         "Bash",
-        { command, description: "Print ordinary text" },
+        { command, description: "Print vault values" },
         { toolContextId: context.contextId },
       );
 
+      const text = toolReturnText(result.toolReturn);
       expect(result.status).toBe("success");
-      expect(toolReturnText(result.toolReturn)).toContain("haruyuki");
-      expect(toolReturnText(result.toolReturn)).not.toContain(
-        "PROFILE=<REDACTED>",
-      );
+      expect(text).not.toContain(seededSecrets.PROFILE);
+      expect(text).toContain("PROFILE=<REDACTED>");
+      // The four-character value is below MIN_SECRET_VALUE_LENGTH and must keep
+      // its original text: short-value exemption is unchanged by U-07.
+      expect(text).toContain(seededSecrets.SHORT_PROFILE);
+      expect(text).not.toContain("SHORT_PROFILE=<REDACTED>");
     } finally {
       releaseToolExecutionContext(context.contextId);
     }

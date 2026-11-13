@@ -77,4 +77,24 @@ describe("Glob tool", () => {
       releaseToolExecutionContext(prepared.contextId);
     }
   });
+
+  test("searches a directory named by a variable (A-02)", async () => {
+    // Expansion is what turns "$NAME" into a real directory; before A-02 the
+    // raw token reached ripgrep as a path and matched nothing. An injected
+    // variable keeps the machine's real home directory out of the test.
+    testDir = new TestDirectory();
+    testDir.createFile("via-env.txt", "");
+    const previous = process.env.HARUYUKI_A02_GLOB_DIR;
+    process.env.HARUYUKI_A02_GLOB_DIR = testDir.path;
+    try {
+      const result = await glob({
+        pattern: "*.txt",
+        path: "$HARUYUKI_A02_GLOB_DIR",
+      });
+      expect(result.files.join("\n")).toContain("via-env.txt");
+    } finally {
+      if (previous === undefined) delete process.env.HARUYUKI_A02_GLOB_DIR;
+      else process.env.HARUYUKI_A02_GLOB_DIR = previous;
+    }
+  });
 });

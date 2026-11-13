@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { resolve } from "node:path";
 import { analyzeApprovalContext } from "@/permissions/analyzer";
 
 // ============================================================================
@@ -887,4 +888,56 @@ test("gh pr view in compound command suggests safe rule", () => {
 
   expect(context.recommendedRule).toBe("Bash(gh pr view:*)");
   expect(context.safetyLevel).toBe("safe");
+});
+
+// ============================================================================
+// Path expansion (A-02)
+// ============================================================================
+
+// The analyzer resolves against the real path module, so the fixtures are
+// platform-native rather than hard-coded "/Users/..." strings.
+const A02_WORK = resolve("fixture", "a02-project");
+const A02_OUTSIDE = resolve("fixture", "a02-shared");
+
+/** Run `body` with `name` temporarily set to `value` in the environment. */
+function withEnv(name: string, value: string, body: () => void): void {
+  const previous = process.env[name];
+  process.env[name] = value;
+  try {
+    body();
+  } finally {
+    if (previous === undefined) delete process.env[name];
+    else process.env[name] = previous;
+  }
+}
+
+test("Read on an expanded path suggests the real directory rule", () => {
+  withEnv("HARUYUKI_A02_ANALYZE_DIR", A02_OUTSIDE, () => {
+    const context = analyzeApprovalContext(
+      "Read",
+      { file_path: "$HARUYUKI_A02_ANALYZE_DIR/api.md" },
+      A02_WORK,
+    );
+
+    // The recommendation must name the directory the call opens; the literal
+    // "$NAME" token would produce a rule that can never match.
+    expect(context.recommendedRule).toContain("a02-shared");
+    expect(context.recommendedRule).not.toContain("$HARUYUKI_A02");
+    expect(context.approveAlwaysText).toContain("a02-shared");
+    expect(context.allowPersistence).toBe(true);
+  });
+});
+
+test("Grep on an expanded path suggests the real directory rule", () => {
+  withEnv("HARUYUKI_A02_ANALYZE_DIR", A02_OUTSIDE, () => {
+    const context = analyzeApprovalContext(
+      "Grep",
+      { pattern: "needle", path: "$HARUYUKI_A02_ANALYZE_DIR" },
+      A02_WORK,
+    );
+
+    expect(context.recommendedRule).toContain("Grep(");
+    expect(context.recommendedRule).toContain("a02-shared");
+    expect(context.recommendedRule).not.toContain("$HARUYUKI_A02");
+  });
 });

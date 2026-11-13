@@ -1,6 +1,7 @@
 import type { Buffers } from "@/cli/helpers/accumulator";
 import type { UsageStatistics } from "@/types/protocol";
 import type { StopReasonType } from "@/types/protocol_v2";
+import { debugWarn } from "@/utils/debug";
 import { TO_SUBSCRIBERS } from "./connection";
 import {
   emitInterruptedStatusDelta,
@@ -10,6 +11,10 @@ import {
 import { emitLoopErrorNotice } from "./recoverable-notices";
 import type { ListenerTransport } from "./transport";
 import type { TurnFinishTransition, TurnLease } from "./turn-lifecycle";
+import {
+  type ListenerTurnLedgerPayload,
+  recordListenerTurnUsage,
+} from "./turn-usage-record";
 import type { ConversationRuntime } from "./types";
 
 export function buildTurnUsage(usage: Buffers["usage"]): UsageStatistics {
@@ -43,11 +48,28 @@ export function finishListenerTurn(
       "stopReason" | "isTerminal"
     >;
     usage?: UsageStatistics;
+    /** The turn's ledger row; written only once the transition below finished. */
+    ledgerUsage?: ListenerTurnLedgerPayload;
   },
 ): TurnFinishTransition {
   const transition = runtime.turnLifecycle.finish(lease, options.stopReason);
   if (!transition.finished) {
     return transition;
+  }
+
+  // One ledger row per finished turn. The transition above is the exact-once gate
+  // the lifecycle already enforces, so a stale or duplicate finalizer never
+  // reaches this line. Fire and forget: usage is observability, and a dropped row
+  // must never fail the turn that produced it.
+  if (options.ledgerUsage) {
+    recordListenerTurnUsage(options.ledgerUsage).catch((error: unknown) => {
+      debugWarn(
+        "usage",
+        `listener turn usage write failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    });
   }
 
   // Publish the terminal failure before idle can complete the accepted send.

@@ -181,4 +181,31 @@ describe("Grep tool", () => {
       }
     }
   });
+
+  test("searches a directory named by a variable (A-02)", async () => {
+    // Before A-02 the raw "$NAME" token reached ripgrep as a path and matched
+    // nothing. An injected variable keeps the machine's home out of the test.
+    testDir = new TestDirectory();
+    testDir.createFile("via-env.txt", "needle in an env-named directory");
+
+    const previous = process.env.HARUYUKI_A02_GREP_DIR;
+    process.env.HARUYUKI_A02_GREP_DIR = testDir.path;
+    try {
+      const result = await grep({
+        pattern: "needle",
+        path: "$HARUYUKI_A02_GREP_DIR",
+        output_mode: "files_with_matches",
+      });
+      expect(result.output).toContain("via-env.txt");
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("ENOENT")) {
+        console.log("Skipping grep test - ripgrep not available");
+      } else {
+        throw error;
+      }
+    } finally {
+      if (previous === undefined) delete process.env.HARUYUKI_A02_GREP_DIR;
+      else process.env.HARUYUKI_A02_GREP_DIR = previous;
+    }
+  });
 });
