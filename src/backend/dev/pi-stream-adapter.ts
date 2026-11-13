@@ -6,9 +6,8 @@ import type {
   Model,
   SimpleStreamOptions,
   Tool,
-  TSchema,
 } from "@earendil-works/pi-ai";
-import { isContextOverflow, Type } from "@earendil-works/pi-ai";
+import { isContextOverflow } from "@earendil-works/pi-ai";
 
 import {
   emptyLocalUsage,
@@ -146,8 +145,8 @@ export function toPiTools(clientTools: unknown[]): Tool[] | undefined {
   for (const value of clientTools) {
     if (!isClientTool(value)) continue;
     const schema = isRecord(value.parameters)
-      ? (value.parameters as unknown as TSchema)
-      : Type.Object({});
+      ? value.parameters
+      : { type: "object", properties: {} };
     tools.push({
       name: value.name,
       description: value.description ?? "",

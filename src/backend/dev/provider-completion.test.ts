@@ -326,9 +326,23 @@ describe("completeProviderOnce", () => {
         signal: controller.signal,
       });
       controller.abort();
-      // A real fetch rejects with an AbortError; the summarizer maps that (and
-      // an already-aborted signal) to "user cancelled", never to a failure.
-      await expect(pending).rejects.toThrow();
+      // pi-ai 1.5.2 gave `lazyStream` the caller's signal, so a setup-phase
+      // failure under an already-aborted signal now settles the stream with
+      // `stopReason: "aborted"` instead of rejecting (0.99.1 rejected). Both
+      // shapes mean "user cancelled" and both are contract-legal:
+      // provider-completion.ts documents a thrown transport error (including an
+      // abort) as propagating unchanged, and an `aborted` message as a normal
+      // result; compaction-summarizer.ts maps the message to
+      // `CompactionCancelledError` at its `stopReason === "aborted"` branch.
+      const outcome = await pending.then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (error: unknown) => ({ status: "rejected" as const, error }),
+      );
+      if (outcome.status === "rejected") {
+        expect(outcome.error).toBeInstanceOf(Error);
+      } else {
+        expect(outcome.value.message.stopReason).toBe("aborted");
+      }
     } finally {
       stub.stop();
     }
