@@ -11,7 +11,10 @@ import {
 } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { createRuntime } from "./lifecycle";
-import { appendPendingToolCallStart } from "./pending-tool-calls";
+import {
+  appendPendingToolCallResult,
+  appendPendingToolCallStart,
+} from "./pending-tool-calls";
 import { recoverApprovalStateForSync } from "./recovery-sync";
 import { getPendingControlRequests } from "./runtime";
 import { replaySyncStateForRuntime } from "./sync-replay";
@@ -272,6 +275,39 @@ describe("recoverApprovalStateForSync restart recovery", () => {
         tool_call_id: "call-bash-1",
         approve: false,
         reason: STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
+      },
+    ]);
+    expect(runtime.pendingInterruptedContext).toEqual({
+      agentId: scope.agent_id,
+      conversationId: scope.conversation_id,
+      continuationEpoch: runtime.continuationEpoch,
+    });
+    expect(getPendingControlRequests(runtime.listener, scope)).toHaveLength(0);
+  });
+
+  test("observer sync with an unstarted call parks a plain approval for its next turn", async () => {
+    const runtime = createScopedRuntime();
+    // A denial row without a start row is `unstarted` (§4.4 keys the verdict
+    // on the start row): the call never ran, so the normal approval path owns
+    // it. An observer cannot execute it, so it parks approve:true (no tool
+    // return) for this listener's next user message (M2 L8 / M3 D-17).
+    await appendPendingToolCallResult({
+      runId: "run-1",
+      toolCallId: bashApproval.toolCallId,
+      outcome: "denied",
+    });
+    await recoverApprovalStateForSync(
+      runtime,
+      scope,
+      createDeps([bashApproval]),
+    );
+
+    expect(runtime.recoveredApprovalState).toBeNull();
+    expect(runtime.pendingInterruptedResults).toEqual([
+      {
+        type: "approval",
+        tool_call_id: "call-bash-1",
+        approve: true,
       },
     ]);
     expect(runtime.pendingInterruptedContext).toEqual({
