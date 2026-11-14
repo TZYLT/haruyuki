@@ -53,13 +53,7 @@ import {
 import {
   createIncomingMessage,
   dispatchInboundMessageWhenReady,
-  getAcceptedInputDisposition,
-  rememberAcceptedInputDisposition,
 } from "./inbound-dispatch";
-import {
-  enqueueInboundUserMessage,
-  getInboundClientMessageId,
-} from "./inbound-queue";
 import { parseListenerReadyMessage } from "./listener-ready";
 import {
   isExecuteCommandCommand,
@@ -68,7 +62,6 @@ import {
 } from "./protocol-inbound";
 import { summarizeV2Command } from "./protocol-logging";
 import { emitDeviceStatusUpdate } from "./protocol-outbound";
-import { scheduleQueuePump, shouldQueueInboundMessage } from "./queue";
 import { emitLoopErrorNotice } from "./recoverable-notices";
 import { getActiveRuntime, safeEmitWsEvent } from "./runtime";
 import { validateResponseFormat } from "./structured-output";
@@ -515,39 +508,15 @@ export function createListenerMessageHandler(
           });
         };
 
-        if (shouldQueueInboundMessage(incoming)) {
-          const stampedIncoming = stampInboundUserMessageOtids(incoming);
-          const clientMessageId = getInboundClientMessageId(stampedIncoming);
-          const acceptedDisposition = getAcceptedInputDisposition(
-            scopedRuntime,
-            clientMessageId,
-          );
-          if (acceptedDisposition) {
-            acknowledgeInput(true, undefined, acceptedDisposition);
-            return;
-          }
-
-          const enqueued = enqueueInboundUserMessage(
-            scopedRuntime,
-            stampedIncoming,
-          );
-          if (enqueued) {
-            rememberAcceptedInputDisposition(
-              scopedRuntime,
-              clientMessageId,
-              "queued",
-            );
-            scheduleQueuePump(scopedRuntime, socket, opts, processQueuedTurn);
-          }
-          acknowledgeInput(
-            enqueued,
-            enqueued ? undefined : "Input was rejected by the queue",
-            enqueued ? "queued" : undefined,
-          );
-          return;
-        }
-
-        processIncomingMessageDirectly(incoming);
+        // Every inbound payload — content or not — goes through the one
+        // dispatch path, which owns the accepted-input disposition, the queue,
+        // the pump and the acknowledgement. Content payloads get their OTIDs
+        // stamped first so the queued turn and the transcript agree.
+        processIncomingMessageDirectly(
+          incoming.messages.some((payload) => "content" in payload)
+            ? stampInboundUserMessageOtids(incoming)
+            : incoming,
+        );
         return;
       }
 
