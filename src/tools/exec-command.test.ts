@@ -10,6 +10,7 @@ import {
 import {
   __resetBackgroundRetentionConfigForTests,
   backgroundProcesses,
+  getBackgroundOutputDir,
 } from "@/tools/impl/process_manager";
 import { clearPendingMessages } from "@/utils/message-queue-bridge";
 
@@ -401,4 +402,37 @@ describe.skipIf(isWindows)("Codex unified exec tools", () => {
       ),
     ).toBe(true);
   });
+
+  // A-04: the refusal must surface as a tool error — the manager reads
+  // `status === "error"` off the return value, the same channel Bash uses —
+  // and must leave no session, output file or background process behind.
+  // Linux-only: the guard is deliberately inert on Windows/MSYS (D28).
+  test.skipIf(process.platform !== "linux")(
+    "refuses a self-matching query as a tool error without side effects",
+    async () => {
+      const outputFilesBefore = new Set(
+        fs.readdirSync(getBackgroundOutputDir()),
+      );
+
+      const result = await exec_command({
+        cmd: "pgrep -P 123 -f a04-exec-self-match-probe",
+      });
+
+      expect(result.status).toBe("error");
+      expect(result.output).toContain("Blocked:");
+      expect(result.output).toContain("wait <pid>");
+      // A refusal is not command output: it never reaches formatExecOutput.
+      expect(result.output).not.toContain("Chunk ID:");
+      // Refused before any session, output file or process is created.
+      expect(
+        Array.from(backgroundProcesses.values()).some((process) =>
+          process.command.includes("a04-exec-self-match-probe"),
+        ),
+      ).toBe(false);
+      const newOutputFiles = fs
+        .readdirSync(getBackgroundOutputDir())
+        .filter((file) => !outputFilesBefore.has(file));
+      expect(newOutputFiles).toEqual([]);
+    },
+  );
 });

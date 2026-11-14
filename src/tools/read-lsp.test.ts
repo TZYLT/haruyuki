@@ -23,10 +23,11 @@ describe("ReadLSP tool", () => {
     expect(String(result.content)).toContain("hello from read-lsp");
   });
 
-  test("reads a path built from a variable (A-02)", async () => {
-    // The base Read tool owns the expansion; ReadLSP only wraps it, so this
-    // pins that a "$NAME" argument reaches the file instead of a literal
-    // "<cwd>/$NAME" directory.
+  test("forwards a variable-built path to the base Read tool (A-02)", async () => {
+    // HARUYUKI_ENABLE_LSP is unset, so read_lsp returns right after baseRead
+    // and its own LSP-path resolution is NOT reached here. This case pins that
+    // read_lsp forwards the argument untouched, so the base Read expansion is
+    // what opens the file.
     testDir = new TestDirectory();
     testDir.createFile("via-env.md", "opened through a variable\n");
 

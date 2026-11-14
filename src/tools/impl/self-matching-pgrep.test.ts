@@ -87,6 +87,78 @@ describe("findSelfMatchingProcessQuery", () => {
     );
   });
 
+  test("does not read a real signal name as the pattern", () => {
+    // Signals are two or more characters; none of these may be mistaken for a
+    // value-taking short option either.
+    for (const signal of ["-HUP", "-TERM", "-KILL", "-USR1", "-SIGTERM"]) {
+      expect(
+        findSelfMatchingProcessQuery(`pkill ${signal} -f node`, "linux"),
+      ).toEqual({ tool: "pkill", pattern: "node" });
+    }
+  });
+
+  // Regression (A-04 review): a single uppercase letter matched SIGNAL_TOKEN,
+  // so the option's value became the pattern and `-f` was never seen — the
+  // guard silently returned null for each of these. Kept one per option so a
+  // reintroduced signal regex fails on the specific option, not just the first.
+  test("does not read -P (parent) as a signal", () => {
+    expect(
+      findSelfMatchingProcessQuery("pgrep -P 123 -f vite", "linux"),
+    ).toEqual({ tool: "pgrep", pattern: "vite" });
+  });
+
+  test("does not read -F (pidfile) as a signal", () => {
+    expect(
+      findSelfMatchingProcessQuery("pkill -F /tmp/pids -f node", "linux"),
+    ).toEqual({ tool: "pkill", pattern: "node" });
+  });
+
+  test("does not read -U (uid) as a signal", () => {
+    expect(
+      findSelfMatchingProcessQuery("pgrep -U root -f vite", "linux"),
+    ).toEqual({ tool: "pgrep", pattern: "vite" });
+  });
+
+  test("does not read -G (group) as a signal", () => {
+    expect(
+      findSelfMatchingProcessQuery("pgrep -G 100 -f worker", "linux"),
+    ).toEqual({ tool: "pgrep", pattern: "worker" });
+  });
+
+  test("keeps handling an attached value such as -P123", () => {
+    expect(
+      findSelfMatchingProcessQuery("pgrep -P123 -f vite", "linux"),
+    ).toEqual({ tool: "pgrep", pattern: "vite" });
+  });
+
+  test("skips value-taking long options instead of taking their value as the pattern", () => {
+    expect(
+      findSelfMatchingProcessQuery("pgrep --parent 123 -f vite", "linux"),
+    ).toEqual({ tool: "pgrep", pattern: "vite" });
+    expect(
+      findSelfMatchingProcessQuery("pgrep --uid root -f vite", "linux"),
+    ).toEqual({ tool: "pgrep", pattern: "vite" });
+    expect(
+      findSelfMatchingProcessQuery("pgrep --pidfile /tmp/pid -f vite", "linux"),
+    ).toEqual({ tool: "pgrep", pattern: "vite" });
+    // A switch that takes no value must not swallow the following `-f`.
+    expect(
+      findSelfMatchingProcessQuery("pgrep --newest -f vite", "linux"),
+    ).toEqual({ tool: "pgrep", pattern: "vite" });
+  });
+
+  test("treats a token after a value option as that option's value", () => {
+    // `-f` here is the delimiter value, not the full-match switch, so the
+    // query does not match command lines and must not be refused.
+    expect(
+      findSelfMatchingProcessQuery("pgrep -d -f vite", "linux"),
+    ).toBeNull();
+    expect(findSelfMatchingProcessQuery("pgrep -d, -f vite", "linux")).toEqual({
+      tool: "pgrep",
+      pattern: "vite",
+    });
+  });
+
   test("accepts a bracketed pattern that does not match itself", () => {
     expect(
       findSelfMatchingProcessQuery('pkill -f "[r]unall.py"', "linux"),

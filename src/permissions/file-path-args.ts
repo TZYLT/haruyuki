@@ -17,8 +17,12 @@ type ToolArgs = Record<string, unknown>;
 
 const FILE_PATH_KEYS = ["file_path", "path", "notebook_path"] as const;
 
-/** Tools whose `pattern` is a path prefix, not a regular expression. */
-const PATTERN_IS_PATH_TOOLS = new Set(["Glob", "Grep"]);
+/**
+ * The one tool whose `pattern` is a path prefix. Grep's `pattern` is always a
+ * regular expression — `grep.ts` only expands `path` — so expanding a leading
+ * `$NAME` here would hand the cross-agent guard a path ripgrep never opens.
+ */
+const PATTERN_IS_PATH_TOOL = "Glob";
 
 /** Tools whose decision is read from a path argument. */
 const PATH_ARG_TOOLS = new Set([
@@ -54,16 +58,17 @@ export function expandPathArgs(
   const canonical = canonicalToolName(toolName);
   if (!PATH_ARG_TOOLS.has(canonical)) return toolArgs;
 
-  const keys: readonly string[] = PATTERN_IS_PATH_TOOLS.has(canonical)
-    ? [...FILE_PATH_KEYS, "pattern"]
-    : FILE_PATH_KEYS;
+  const keys: readonly string[] =
+    canonical === PATTERN_IS_PATH_TOOL
+      ? [...FILE_PATH_KEYS, "pattern"]
+      : FILE_PATH_KEYS;
 
   let expanded: ToolArgs | null = null;
   for (const key of keys) {
     const value = toolArgs[key];
     if (typeof value !== "string" || value.length === 0) continue;
-    // A `pattern` must be path-shaped from its first character: Grep's pattern
-    // is a regular expression, where a mid-value `$NAME` is an anchor plus text.
+    // A Glob `pattern` must be path-shaped from its first character; Grep's
+    // `pattern` is never expanded (see PATTERN_IS_PATH_TOOL).
     const expandable =
       key === "pattern"
         ? LEADING_HOME.test(value) || LEADING_VARIABLE.test(value)
@@ -87,20 +92,40 @@ const MIN_SECRET_LENGTH = 6;
 
 const REDACTED = "<redacted>";
 
+/** Escape a literal value so it can be one regex alternative. */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /**
  * Mask credential-looking environment values in text bound for stderr:
  * `expandPathArgs` substitutes values into the recorded path, so
  * `Read("$GITHUB_TOKEN")` would otherwise print the token in the trace.
+ *
+ * Every value is replaced in one pass, longest first, so a value that prefixes
+ * another (`abc123` inside `abc123xyz`) cannot leave its suffix in place. The
+ * trace is serialised JSON, and `JSON.stringify` doubles backslashes: a
+ * Windows-shaped value (`C:\secrets\token`) never appears there in its raw
+ * spelling, so both spellings are alternatives. One pass also keeps a value
+ * that happens to equal `redacted` from rewriting the marker it just produced.
  */
 export function redactPathSecrets(
   text: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  let redacted = text;
+  const secrets = new Set<string>();
   for (const [name, value] of Object.entries(env)) {
     if (!value || value.length < MIN_SECRET_LENGTH) continue;
     if (!SECRET_NAME.test(name)) continue;
-    redacted = redacted.split(value).join(REDACTED);
+    secrets.add(value);
+    const jsonValue = JSON.stringify(value).slice(1, -1);
+    if (jsonValue !== value) secrets.add(jsonValue);
   }
-  return redacted;
+  if (secrets.size === 0) return text;
+
+  const alternatives = [...secrets]
+    .sort((left, right) => right.length - left.length)
+    .map(escapeRegExp)
+    .join("|");
+  return text.replace(new RegExp(alternatives, "g"), REDACTED);
 }

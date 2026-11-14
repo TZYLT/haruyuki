@@ -133,7 +133,27 @@ export function checkPermission(
   modTools: Map<string, ModToolDefinition> = getAvailableModToolsRegistry(),
 ): PermissionCheckResult {
   // Expand once: the sandbox, both guards, the matcher and the tool judge one path.
-  const expandedArgs = expandPathArgs(toolName, toolArgs, workingDirectory);
+  return checkPermissionExpanded(
+    toolName,
+    expandPathArgs(toolName, toolArgs, workingDirectory),
+    permissions,
+    workingDirectory,
+    modeState,
+    agentId,
+    modTools,
+  );
+}
+
+/** `checkPermission` for a caller that already expanded the arguments (A-02/D20). */
+function checkPermissionExpanded(
+  toolName: string,
+  expandedArgs: ToolArgs,
+  permissions: PermissionRules,
+  workingDirectory: string,
+  modeState: PermissionModeState | undefined,
+  agentId: string | undefined,
+  modTools: Map<string, ModToolDefinition>,
+): PermissionCheckResult {
   const engine: PermissionEngine = isPermissionsV2Enabled() ? "v2" : "v1";
   const primary = checkPermissionForEngine(
     engine,
@@ -884,10 +904,15 @@ export async function checkPermissionWithHooks(
   modTools: Map<string, ModToolDefinition> = getAvailableModToolsRegistry(),
   modPermissionOptions: ModPermissionCheckOptions = {},
 ): Promise<PermissionCheckResult> {
+  // A-02 (D20): expand once and feed both the decision and the mod-permission
+  // callback the same value; re-expanding per consumer could drift if a mod
+  // mutates the environment between the calls.
+  const expandedArgs = expandPathArgs(toolName, toolArgs, workingDirectory);
+
   // First, check permission using normal rules
-  let result = checkPermission(
+  let result = checkPermissionExpanded(
     toolName,
-    toolArgs,
+    expandedArgs,
     permissions,
     workingDirectory,
     modeState,
@@ -902,7 +927,7 @@ export async function checkPermissionWithHooks(
         conversationId: modPermissionOptions.conversationId ?? null,
         toolCallId: modPermissionOptions.toolCallId ?? null,
         toolName,
-        args: toolArgs,
+        args: expandedArgs,
         cwd: workingDirectory,
         workingDirectory,
         permissionMode: modeState?.mode ?? permissionMode.getMode(),
@@ -924,6 +949,10 @@ export async function checkPermissionWithHooks(
 
   // If decision is "ask", run PermissionRequest hooks to see if they auto-allow/deny
   if (result.decision === "ask") {
+    // Hooks deliberately keep the model's raw arguments: `tool_input` is the
+    // model payload contract, so a hook that judges by path must expand it
+    // itself (A-02/D20). The decision above and the mod callback use the
+    // expanded value.
     const hookResult = await runPermissionRequestHooks(
       toolName,
       toolArgs,

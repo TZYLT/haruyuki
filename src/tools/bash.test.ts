@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runWithRuntimeContext } from "@/runtime-context";
@@ -8,7 +15,10 @@ import {
   expectPrefixPreview,
 } from "@/test-utils/overflow-preview";
 import { bash, spawnCommand } from "@/tools/impl/bash";
-import { backgroundProcesses } from "@/tools/impl/process_manager";
+import {
+  backgroundProcesses,
+  getBackgroundOutputDir,
+} from "@/tools/impl/process_manager";
 import { LIMITS } from "@/tools/impl/truncation";
 import {
   clearPendingMessages,
@@ -375,3 +385,57 @@ describe("Bash tool", () => {
     );
   });
 });
+
+// A-04: both shell tools refuse the pgrep/pkill self-match trap. Linux-only:
+// the guard is deliberately inert on Windows/MSYS (D28), so running these
+// elsewhere would pass on the `platform !== "linux"` early return instead of
+// exercising the guard.
+describe.skipIf(process.platform !== "linux")(
+  "Bash pgrep/pkill self-match guard",
+  () => {
+    test("refuses a self-matching pgrep -f query as a tool error", async () => {
+      const outputFilesBefore = new Set(
+        await readdir(getBackgroundOutputDir()),
+      );
+
+      const result = await bash({
+        command: "pgrep -f a04-bash-self-match-probe",
+        description: "self-match guard",
+      });
+
+      expect(result.status).toBe("error");
+      expect(result.content[0]?.text).toContain("Blocked:");
+      expect(result.content[0]?.text).toContain("wait <pid>");
+      expect(result.content[0]?.text).toContain("[a]04-bash-self-match-probe");
+      // Refused before any session, output file or process is created.
+      expect(
+        Array.from(backgroundProcesses.values()).some((process) =>
+          process.command.includes("a04-bash-self-match-probe"),
+        ),
+      ).toBe(false);
+      const newOutputFiles = (await readdir(getBackgroundOutputDir())).filter(
+        (file) => !outputFilesBefore.has(file),
+      );
+      expect(newOutputFiles).toEqual([]);
+    });
+
+    test("refuses a query whose value option used to be read as a signal", async () => {
+      const result = await bash({
+        command: "pgrep -P 123 -f a04-parent-probe",
+        description: "self-match guard",
+      });
+
+      expect(result.status).toBe("error");
+      expect(result.content[0]?.text).toContain("Blocked:");
+    });
+
+    test("still runs a bracketed pattern that cannot match itself", async () => {
+      const result = await bash({
+        command: 'pgrep -f "[a]04-no-such-process-body"; true',
+        description: "self-match guard control",
+      });
+
+      expect(result.content[0]?.text).not.toContain("Blocked:");
+    });
+  },
+);

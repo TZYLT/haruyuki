@@ -133,6 +133,49 @@ describe("outgoing user messages", () => {
     expect(message.content[1]).toBe(imagePart);
   });
 
+  test("scrubs a text part whose `type` is omitted", async () => {
+    // `TextContent.type` is optional in the wire contract (`type?: 'text'`), and
+    // the listener accepts client-supplied message payloads without reshaping
+    // their content parts. Keying the scrub on `type === "text"` alone would
+    // fail open on that legal shape.
+    const messages = await capturedRequest([
+      {
+        role: "user",
+        content: [{ text: `omitted discriminant ${SECRET_VALUE}` }],
+      } as unknown as MessageCreate,
+    ]);
+
+    const message = messages[0] as MessageCreate;
+    if (typeof message.content === "string") {
+      throw new Error("Expected an array of content parts");
+    }
+    expect(message.content).toEqual([
+      { text: `omitted discriminant ${SECRET_PLACEHOLDER}` },
+    ]);
+  });
+
+  test("leaves an approval payload untouched", async () => {
+    // `ApprovalCreate` carries neither `role` nor `content`, so the narrowing in
+    // the send seam must skip it — the tool returns inside it are scrubbed where
+    // they are produced, not here. Structural equality is the right assertion:
+    // approval normalization rebuilds the object, so identity is not preserved
+    // even for an untouched payload.
+    const approval = {
+      type: "approval",
+      approvals: [
+        {
+          type: "tool",
+          tool_call_id: "call-1",
+          tool_return: `approved output ${SECRET_VALUE}`,
+          status: "success",
+        },
+      ],
+    } as unknown as ApprovalCreate;
+
+    const messages = await capturedRequest([approval]);
+    expect(messages[0]).toEqual(approval);
+  });
+
   test("leaves a message with no secret strictly equal", async () => {
     const outgoing: MessageCreate = {
       role: "user",
@@ -200,6 +243,40 @@ describe("tool returns after the helper move", () => {
     );
     expect(text).not.toContain(AMBIENT_SENTINEL);
     expect(text).not.toContain(SECRET_VALUE);
+  });
+
+  test("keeps ANSI escapes in a mod tool return", async () => {
+    // The helper move passes `stripAnsiEscapes: false` here, matching the
+    // deleted local scrubber: mod return content keeps its escapes (only the
+    // streaming `onOutput` path strips them). Flipping that argument would
+    // silently rewrite model-facing text, so pin it.
+    registerModTool({
+      name: "ansi_echo",
+      description: "Echo ANSI escape codes",
+      parameters: { type: "object", properties: {}, required: [] },
+      owner: {
+        id: "global:/tmp/ansi-echo.ts",
+        path: "/tmp/ansi-echo.ts",
+        scope: "global",
+        generation: 1,
+      },
+      path: "/tmp/ansi-echo.ts",
+      approvalPolicy: "auto",
+      requiresApproval: false,
+      parallelSafe: true,
+      activationSignal: new AbortController().signal,
+      run: () => `\u001b[31mred\u001b[0m ${SECRET_VALUE}`,
+    });
+
+    const result = await runWithRuntimeContext(
+      { agentId: AGENT_ID, conversationId: "default" },
+      () => executeTool("ansi_echo", {}),
+    );
+
+    expect(result.status).toBe("success");
+    expect(result.toolReturn).toBe(
+      `\u001b[31mred\u001b[0m ${SECRET_PLACEHOLDER}`,
+    );
   });
 
   test("leaves a mod tool return with no secret byte-identical", async () => {

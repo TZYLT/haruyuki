@@ -326,6 +326,74 @@ describe("vault secret redaction", () => {
     ).toBe("a abc1234 word stays");
   });
 
+  test("nested vault values are redacted longest-first", () => {
+    // One secret value contained in another must not leave the longer value's
+    // tail behind when the shorter replacement runs first.
+    const nested = {
+      LONG_TOKEN: "abcdefgh-0123456789",
+      SHORT_TOKEN: "abcdefgh",
+    };
+    __testSeedSecretsCache(VAULT_AGENT_ID, nested);
+    const input = "L abcdefgh-0123456789 S abcdefgh E";
+
+    const scrubbed = scrubSecretsFromString(input, {}, VAULT_AGENT_ID);
+    expect(scrubbed).toBe("L LONG_TOKEN=<REDACTED> S SHORT_TOKEN=<REDACTED> E");
+    for (const value of Object.values(nested)) {
+      expect(scrubbed).not.toContain(value);
+    }
+  });
+
+  test("masks a longer value before a shorter one that prefixes it", () => {
+    // The shorter value prefixes the longer one: replacing by value (rather
+    // than in one longest-first pass) would leave `-0123456789` behind.
+    __testSeedSecretsCache(VAULT_AGENT_ID, {
+      PREFIX_ONLY: "zz-lead-0123456789",
+      WITH_SUFFIX: "zz-lead-0123456789-tail",
+    });
+
+    const scrubbed = scrubSecretsFromString(
+      "a zz-lead-0123456789-tail b",
+      {},
+      VAULT_AGENT_ID,
+    );
+    expect(scrubbed).toBe("a WITH_SUFFIX=<REDACTED> b");
+    expect(scrubbed).not.toContain("zz-lead-0123456789");
+  });
+
+  test("does not let a value rewrite the marker it produced", () => {
+    // A value that equals another entry's name: replacing value by value would
+    // rewrite the placeholder the first replacement just wrote
+    // (`CLONE_NAME=<REDACTED>=<REDACTED>`), because the name is also a value.
+    // One longest-first pass scans past its own replacement.
+    __testSeedSecretsCache(VAULT_AGENT_ID, {
+      GITHUB_TOKEN: VAULT_VALUE,
+      CLONE_NAME: "GITHUB_TOKEN",
+    });
+
+    const scrubbed = scrubSecretsFromString(
+      `x ${VAULT_VALUE} y`,
+      {},
+      VAULT_AGENT_ID,
+    );
+    expect(scrubbed).toBe("x GITHUB_TOKEN=<REDACTED> y");
+    expect(scrubbed.split("<REDACTED>")).toHaveLength(2);
+  });
+
+  test("scrubbing an already-scrubbed string is a no-op", () => {
+    __testSeedSecretsCache(VAULT_AGENT_ID, {
+      [VAULT_SECRET_NAME]: VAULT_VALUE,
+    });
+    const once = scrubSecretsFromString(
+      `x ${VAULT_VALUE} y`,
+      {},
+      VAULT_AGENT_ID,
+    );
+    const twice = scrubSecretsFromString(once, {}, VAULT_AGENT_ID);
+
+    expect(once).toBe(`x ${VAULT_PLACEHOLDER} y`);
+    expect(twice).toBe(once);
+  });
+
   test("vault redaction does not change the ambient placeholder format", () => {
     process.env.LETTA_API_KEY = "short";
     expect(

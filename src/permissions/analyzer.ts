@@ -171,7 +171,11 @@ export function analyzeApprovalContext(
       };
 
     default:
-      return analyzeDefaultApproval(canonicalTool, toolArgs, workingDirectory);
+      return analyzeDefaultApproval(
+        canonicalTool,
+        expandedArgs,
+        workingDirectory,
+      );
   }
 }
 

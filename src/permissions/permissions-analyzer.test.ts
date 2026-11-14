@@ -941,3 +941,21 @@ test("Grep on an expanded path suggests the real directory rule", () => {
     expect(context.recommendedRule).not.toContain("$HARUYUKI_A02");
   });
 });
+
+test("ListDir on an expanded path keeps the recommendation directory-scoped", () => {
+  withEnv("HARUYUKI_A02_ANALYZE_DIR", A02_OUTSIDE, () => {
+    const context = analyzeApprovalContext(
+      "LS",
+      { path: "$HARUYUKI_A02_ANALYZE_DIR/sub" },
+      A02_WORK,
+    );
+
+    // `ListDir` is the only file-tool family that reaches the default branch.
+    // Reading the raw token there resolved it under the working directory, so
+    // "approve always" recommended the broad `ListDir(**)` session rule instead
+    // of the directory the call actually lists.
+    expect(context.recommendedRule).toContain("a02-shared");
+    expect(context.recommendedRule).not.toContain("$HARUYUKI_A02");
+    expect(context.defaultScope).toBe("project");
+  });
+});

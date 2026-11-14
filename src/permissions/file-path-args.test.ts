@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { checkPermission } from "@/permissions/checker";
+import type { ModPermissionDefinition } from "@/mods/permission-registry";
+import {
+  checkPermission,
+  checkPermissionWithHooks,
+} from "@/permissions/checker";
 import {
   expandPathArgs,
   redactPathSecrets,
@@ -12,7 +17,7 @@ const CWD = join(resolve("."), "fixture-cwd");
 const HOME = join(resolve("."), "fixture-home");
 const OPTIONS = {
   homeDir: HOME,
-  env: { WORKSPACE: HOME } as NodeJS.ProcessEnv,
+  env: { HOME, WORKSPACE: HOME } as NodeJS.ProcessEnv,
 };
 
 describe("expandPathArgs", () => {
@@ -79,6 +84,26 @@ describe("expandPathArgs", () => {
   test("does not expand a mid-pattern variable on Grep", () => {
     const args = expandPathArgs("Grep", { pattern: "foo|$HOME" }, CWD, OPTIONS);
     expect(args.pattern).toBe("foo|$HOME");
+  });
+
+  test("never expands a Grep pattern, unlike a Glob pattern", () => {
+    // Grep's `pattern` is a regular expression that ripgrep receives verbatim
+    // (`grep.ts` expands only `path`), so expanding it would only hand the
+    // cross-agent guard a path the tool never opens.
+    expect(
+      expandPathArgs("Grep", { pattern: "$HOME/x" }, CWD, OPTIONS).pattern,
+    ).toBe("$HOME/x");
+    expect(
+      expandPathArgs("Grep", { pattern: "~/x" }, CWD, OPTIONS).pattern,
+    ).toBe("~/x");
+    // Glob's `pattern` is a path prefix, so the same value must expand.
+    expect(
+      resolve(
+        String(
+          expandPathArgs("Glob", { pattern: "$HOME/x" }, CWD, OPTIONS).pattern,
+        ),
+      ),
+    ).toBe(resolve(HOME, "x"));
   });
 
   test("keeps a plain relative path unchanged (same object)", () => {
@@ -154,6 +179,38 @@ describe("redactPathSecrets", () => {
     expect(redactPathSecrets("Read(src/index.ts)", {})).toBe(
       "Read(src/index.ts)",
     );
+  });
+
+  test("masks a longer value before a shorter one that prefixes it", () => {
+    // Replacing `abcdef` first would leave the `gh` suffix of the real secret
+    // behind; the trace must not leak a tail of the value it is masking.
+    expect(
+      redactPathSecrets("token abcdefgh", {
+        API_KEY: "abcdef",
+        SECRET_KEY: "abcdefgh",
+      }),
+    ).toBe("token <redacted>");
+  });
+
+  test("masks a Windows-shaped value inside the serialised trace", () => {
+    // The trace is JSON, so a backslash-bearing value appears escaped. Matching
+    // only the raw spelling would print the whole path unmasked on Windows.
+    const secret = "C:\\secrets\\token";
+    const payload = JSON.stringify({ query: `Read(${secret}/x)` });
+
+    expect(payload).toContain("C:\\\\secrets");
+    expect(redactPathSecrets(payload, { AUTH_TOKEN: secret })).toBe(
+      JSON.stringify({ query: "Read(<redacted>/x)" }),
+    );
+  });
+
+  test("does not let a value rewrite the marker it produced", () => {
+    expect(
+      redactPathSecrets("x realsecret y", {
+        AUTH_SECRET: "realsecret",
+        API_KEY: "redacted",
+      }),
+    ).toBe("x <redacted> y");
   });
 });
 
@@ -259,5 +316,107 @@ describe("checker wiring", () => {
       expect(result.decision).toBe("deny");
       expect(result.matchedRule).toBe(`Read(${rulePath})`);
     });
+  });
+
+  test("the stderr trace masks the expanded credential", () => {
+    // End-to-end for the A-02 trace requirement: expansion substitutes the
+    // value into the query, and the value is a Windows-shaped path on win32
+    // (JSON doubles its backslashes), so both spellings must be masked.
+    const secret = resolve("fixture", "a02-trace-token");
+    const serialisedSecret = JSON.stringify(secret).slice(1, -1);
+    const originalTrace = process.env.HARUYUKI_PERMISSION_TRACE;
+    const originalTraceAll = process.env.HARUYUKI_PERMISSION_TRACE_ALL;
+    process.env.HARUYUKI_PERMISSION_TRACE = "1";
+    process.env.HARUYUKI_PERMISSION_TRACE_ALL = "1";
+    const lines: string[] = [];
+    const originalError = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map((arg) => String(arg)).join(" "));
+    };
+    try {
+      withEnv("HARUYUKI_A02_TRACE_TOKEN", secret, () => {
+        checkPermission(
+          "Read",
+          { file_path: "$HARUYUKI_A02_TRACE_TOKEN/x.md" },
+          { allow: [], deny: [], ask: [] },
+          A02_WORK,
+        );
+      });
+    } finally {
+      console.error = originalError;
+      if (originalTrace === undefined)
+        delete process.env.HARUYUKI_PERMISSION_TRACE;
+      else process.env.HARUYUKI_PERMISSION_TRACE = originalTrace;
+      if (originalTraceAll === undefined) {
+        delete process.env.HARUYUKI_PERMISSION_TRACE_ALL;
+      } else {
+        process.env.HARUYUKI_PERMISSION_TRACE_ALL = originalTraceAll;
+      }
+    }
+
+    const trace = lines.find((line) => line.includes("[permissions] trace"));
+    expect(trace).toBeDefined();
+    expect(trace).not.toContain(secret);
+    expect(trace).not.toContain(serialisedSecret);
+    expect(trace).toContain("<redacted>");
+  });
+
+  test("a Grep pattern is not turned into a path for the cross-agent guard", () => {
+    // End-to-end for A-02's Grep carve-out. The checker hands the guard the
+    // expanded args, so a pattern that expands to another agent's memory would
+    // deny the call. A custom variable is used because the guard expands `~`
+    // and `$HOME` itself; the tool never opens a Grep pattern, so it must not
+    // be denied for one.
+    const foreignMemory = join(
+      homedir(),
+      ".haruyuki",
+      "agents",
+      "agent-other",
+      "memory",
+      "x",
+    );
+    withEnv("HARUYUKI_A02_GREP_PATTERN", foreignMemory, () => {
+      const result = checkPermission(
+        "Grep",
+        { pattern: "$HARUYUKI_A02_GREP_PATTERN" },
+        { allow: [], deny: [], ask: [] },
+        A02_WORK,
+      );
+
+      expect(result.decision).toBe("allow");
+      expect(result.matchedRule).toBeUndefined();
+    });
+  });
+
+  test("mod permission checks receive the expanded path", async () => {
+    // A-02/D20: the mod callback used to read the model's raw argument, so a
+    // path-based mod rule judged `~/photo.png` as a relative path under the
+    // working directory. It must see the same value the decision used.
+    const seen: Array<Record<string, unknown>> = [];
+    const probe: ModPermissionDefinition = {
+      id: "path-probe",
+      description: "records the arguments it is asked about",
+      path: "/tmp/path-probe.ts",
+      activationSignal: new AbortController().signal,
+      check: (event) => {
+        seen.push(event.args);
+        return undefined;
+      },
+    };
+
+    const result = await checkPermissionWithHooks(
+      "ViewImage",
+      { path: "~/photo.png" },
+      { allow: [], deny: [], ask: [] },
+      A02_WORK,
+      undefined,
+      undefined,
+      new Map([["path-probe", probe]]),
+    );
+
+    expect(result.decision).toBe("ask");
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.path).toBe(join(homedir(), "photo.png"));
+    expect(seen[0]?.path).not.toBe("~/photo.png");
   });
 });

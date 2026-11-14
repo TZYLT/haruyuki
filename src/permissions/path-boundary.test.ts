@@ -75,6 +75,20 @@ describe("isPathWithin (win32)", () => {
   });
 });
 
+describe("known lexical boundaries", () => {
+  test("an extended-length path prefix is not resolved to its DOS form", () => {
+    // Pinned as a boundary in the module comment: the lexical compare answers
+    // "outside" (an extra ask) rather than "inside" for a different real path.
+    expect(isPathWithin("\\\\?\\C:\\a\\b\\x", "C:\\a\\b", "win32")).toBe(false);
+  });
+
+  test("an 8.3 short name is not resolved to its long form", () => {
+    expect(isPathWithin("C:\\PROGRA~1\\x", "C:\\Program Files", "win32")).toBe(
+      false,
+    );
+  });
+});
+
 describe("path implementation selection", () => {
   test("nativePathImplementation follows the host platform", () => {
     expect(nativePathImplementation).toBe(

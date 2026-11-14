@@ -20,26 +20,17 @@ export const nativePathImplementation: PathImplementation =
   process.platform === "win32" ? "win32" : "posix";
 
 /**
- * `win32.resolve` only splits on `\\`. A posix-style value (`/c/Users/me`)
- * would otherwise be read as drive-relative and resolved against the process
- * cwd, silently changing which root it names. Convert only when the value has
- * no backslash at all, so a mixed string keeps its own separators.
- */
-function normalizeForWin32(value: string): string {
-  return value.includes("/") && !value.includes("\\")
-    ? value.replace(/\//g, "\\")
-    : value;
-}
-
-/**
  * True when `child` is `root` itself or lies below it.
  *
- * Both sides are `resolve`d with the selected implementation, so `.`, `..` and
- * trailing separators are folded before the comparison. The comparison is a
- * `relative()` result, not a string prefix: `/a/bc` is **not** inside `/a/b`,
- * and a file named `..notes` **is** inside its directory. On win32 both sides
- * are lower-cased first, because the filesystem and `win32.relative` do not
- * agree on case.
+ * Both sides are `resolve`d with the selected implementation, so `.`, `..`,
+ * separator spelling and trailing separators are folded before the comparison.
+ * `node:path` normalises both separator characters on win32, so no separate
+ * normalisation pass is needed: a leading-slash MSYS-style value (`/c/Users/me`)
+ * resolves against the current drive root, which is the same path `fs` opens
+ * for that spelling. The comparison is a `relative()` result, not a string
+ * prefix: `/a/bc` is **not** inside `/a/b`, and a file named `..notes` **is**
+ * inside its directory. On win32 both sides are lower-cased first, because the
+ * filesystem treats ordinary paths case-insensitively.
  *
  * False for anything that resolves away from the root: a `..` escape, another
  * drive, or another UNC share. An empty relative result (the two sides are the
@@ -50,7 +41,7 @@ function normalizeForWin32(value: string): string {
  * resolve it first (`isWithinAllowedDirectories` does).
  *
  * Known boundary (asserted as such in `path-boundary.test.ts`): this is lexical
- * only. 8.3 short names, junctions/symlinks, `\\\\?\\` prefixes and
+ * only. 8.3 short names, junctions/symlinks, extended-length path prefixes and
  * non-normalised Unicode are not resolved — use `realpath` for those.
  */
 export function isPathWithin(
@@ -59,12 +50,8 @@ export function isPathWithin(
   pathImpl: PathImplementation = nativePathImplementation,
 ): boolean {
   const path = pathImpl === "win32" ? win32 : posix;
-  const resolvedChild = path.resolve(
-    pathImpl === "win32" ? normalizeForWin32(child) : child,
-  );
-  const resolvedRoot = path.resolve(
-    pathImpl === "win32" ? normalizeForWin32(root) : root,
-  );
+  const resolvedChild = path.resolve(child);
+  const resolvedRoot = path.resolve(root);
   const relativePath =
     pathImpl === "win32"
       ? win32.relative(resolvedRoot.toLowerCase(), resolvedChild.toLowerCase())

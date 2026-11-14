@@ -83,10 +83,30 @@ const VALUE_SHORT_OPTIONS = new Set([
 ]);
 
 /** pgrep/pkill long options that consume a value from the next token. */
-const VALUE_LONG_OPTIONS = new Set(["signal", "ns", "nslist"]);
+const VALUE_LONG_OPTIONS = new Set([
+  "delimiter",
+  "parent",
+  "pgroup",
+  "group",
+  "session",
+  "terminal",
+  "euid",
+  "uid",
+  "pidfile",
+  "older",
+  "runstates",
+  "signal",
+  "ns",
+  "nslist",
+]);
 
-/** A bare signal argument: `-9`, `-TERM`, `-USR1`. Never a pattern. */
-const SIGNAL_TOKEN = /^-(?:[0-9]+|[A-Z][A-Z0-9+]*)$/;
+/**
+ * A bare signal argument: `-9`, `-TERM`, `-USR1`. Never a pattern. A named
+ * signal is at least two characters (`-HUP`, `-KILL`); a single uppercase
+ * letter is a value-taking short option (`-P`, `-U`, `-F`, `-G`), so it must
+ * fall through to the cluster branch below instead of being read as a signal.
+ */
+const SIGNAL_TOKEN = /^-(?:[0-9]+|[A-Z][A-Z0-9+]+)$/;
 
 /** Switch that makes the pattern match full command lines. */
 const FULL_MATCH_SHORT_OPTION = "f";

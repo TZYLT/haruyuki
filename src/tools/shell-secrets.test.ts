@@ -194,8 +194,11 @@ describe("shell secret execution", () => {
       expect(text).not.toContain(seededSecrets.PROFILE);
       expect(text).toContain("PROFILE=<REDACTED>");
       // The four-character value is below MIN_SECRET_VALUE_LENGTH and must keep
-      // its original text: short-value exemption is unchanged by U-07.
-      expect(text).toContain(seededSecrets.SHORT_PROFILE);
+      // its original text: short-value exemption is unchanged by U-07. Assert the
+      // last output line exactly — `toContain("prof")` would also pass on the
+      // longer PROFILE value, so it cannot prove the short one survived.
+      const lastLine = text.trim().split(/\r?\n/).at(-1);
+      expect(lastLine).toBe(seededSecrets.SHORT_PROFILE);
       expect(text).not.toContain("SHORT_PROFILE=<REDACTED>");
     } finally {
       releaseToolExecutionContext(context.contextId);

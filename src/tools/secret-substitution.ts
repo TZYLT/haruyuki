@@ -66,11 +66,11 @@ const MIN_SECRET_VALUE_LENGTH = 8;
 
 /**
  * One redaction entry: the placeholder name written into output (`NAME=<REDACTED>`)
- * and the exact value that must never appear. Exported so callers that build
- * their own redaction sets (A-06b's message seam) can pass entries around
- * without re-deriving this shape.
+ * and the exact value that must never appear. Private to this module: callers
+ * pass a name → value record (`captureSecretRedactions`/`scrubSecretsFromString`),
+ * never a list of entries, so nothing outside needs this shape.
  */
-export interface SecretRedactionEntry {
+interface SecretRedactionEntry {
   name: string;
   value: string;
 }
@@ -238,19 +238,35 @@ export function getAmbientRedactionSecrets(
   return mergeWithVault({}, agentId);
 }
 
+/** Escape a literal value so it can be one regex alternative. */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function scrubWithEntries(
   input: string,
   entries: ReadonlyArray<readonly [string, string]>,
 ): string {
-  let result = input;
-  // Replace longer values first to avoid partial matches
-  const sorted = [...entries].sort(([, a], [, b]) => b.length - a.length);
-  for (const [name, value] of sorted) {
-    if (value.length > 0) {
-      result = result.replaceAll(value, `${name}=<REDACTED>`);
-    }
+  // One pass, longest alternative first. Replacing value by value would let a
+  // later (shorter) pass match inside a placeholder an earlier pass just
+  // produced — whenever a value is a substring of `NAME=<REDACTED>`, e.g. a
+  // value of "REDACTED" or a value equal to another entry's name. The output
+  // then corrupts (`NAME=<OTHER=<REDACTED>>`) and stops being idempotent.
+  // Replacing the longest alternative at each position is also what keeps a
+  // value that prefixes another from leaving its suffix behind.
+  const byValue = new Map<string, string>();
+  for (const [name, value] of entries) {
+    if (value.length > 0 && !byValue.has(value)) byValue.set(value, name);
   }
-  return result;
+  if (byValue.size === 0) return input;
+  const pattern = [...byValue.keys()]
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegExp)
+    .join("|");
+  return input.replace(new RegExp(pattern, "g"), (matched) => {
+    const name = byValue.get(matched);
+    return name === undefined ? matched : `${name}=<REDACTED>`;
+  });
 }
 
 /**
@@ -282,12 +298,30 @@ export function scrubAmbientSecrets(text: string, agentId?: string): string {
 }
 
 /**
+ * Is this content part a text carrier? `TextContent.type` is optional on the
+ * wire (`type?: 'text'`), so a part that carries a string `text` and no
+ * discriminant is still a text part: keying only on `type === "text"` would
+ * fail open on a shape the client contract permits. A part with any other
+ * discriminant keeps its `type` and is left alone even if it happens to have a
+ * `text` property.
+ */
+function isMessageTextPart(part: unknown): part is { text: string } {
+  if (!part || typeof part !== "object") return false;
+  if (!("text" in part) || typeof part.text !== "string") return false;
+  const type = "type" in part ? part.type : undefined;
+  return type === undefined || type === "text";
+}
+
+/**
  * Scrub one outgoing message's content, leaving non-text parts untouched. A
  * user turn can carry a value the model must never see — pasted output, an
  * env file dump, a secret the user typed by accident — so the send seam
  * scrubs text the same way tool output is scrubbed. Non-text parts (images,
  * file references) are returned as the same object, not a copy: they were
  * never candidate carriers and must not be rewritten.
+ *
+ * Content that is neither a string nor an array is returned untouched rather
+ * than crash the send: this seam must never fail a request it cannot improve.
  */
 export function scrubMessageContentParts<
   T extends string | ReadonlyArray<unknown>,
@@ -295,14 +329,13 @@ export function scrubMessageContentParts<
   if (typeof content === "string") {
     return scrubAmbientSecrets(content, agentId) as T;
   }
-  const parts = content as ReadonlyArray<{ type?: string; text?: unknown }>;
+  if (!Array.isArray(content)) return content;
   let changed = false;
-  const scrubbed = parts.map((part) => {
-    if (!part || part.type !== "text" || typeof part.text !== "string") {
-      return part;
-    }
-    const text = scrubAmbientSecrets(part.text, agentId);
-    if (text === part.text) return part;
+  const scrubbed = (content as ReadonlyArray<unknown>).map((part) => {
+    if (!isMessageTextPart(part)) return part;
+    const original = part.text;
+    const text = scrubAmbientSecrets(original, agentId);
+    if (text === original) return part;
     changed = true;
     return { ...part, text };
   });

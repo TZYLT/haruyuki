@@ -42,9 +42,10 @@ describe("ViewImage tool", () => {
     const previous = process.env.HARUYUKI_A02_IMAGE_DIR;
     process.env.HARUYUKI_A02_IMAGE_DIR = testDir.path;
     try {
-      // The error names the resolved file: the raw "$NAME/photo.heic" would
-      // fail the extension check first, so reaching "Failed to read image
-      // file" proves the argument was expanded before the type check.
+      // Without the expansion in view_image, the raw token is first resolved
+      // under the working directory and then re-expanded by Read, which names
+      // a path that does not exist; reaching "Failed to read image file" for
+      // the temp file proves the argument was expanded before the read.
       await expect(
         view_image({ path: "$HARUYUKI_A02_IMAGE_DIR/photo.heic" }),
       ).rejects.toThrow(/Failed to read image file:.*photo\.heic/);

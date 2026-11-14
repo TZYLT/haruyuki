@@ -87,6 +87,14 @@ interface WriteStdinArgs {
 
 interface ExecCommandResult {
   output: string;
+  /**
+   * Model-facing refusal. The same channel Bash uses: the manager reads
+   * `status === "error"` off the tool's return value (manager.ts) without any
+   * change to the model-facing tool schema, so the call is reported as a tool
+   * error rather than a successful command whose output happens to start with
+   * `Blocked:`.
+   */
+  status?: "error";
 }
 
 type ExecSessionStatus = "running" | "completed" | "failed";
@@ -736,7 +744,7 @@ export async function exec_command(
   } catch (error) {
     // A refused self-matching query is a model-facing result, not a crash.
     if (error instanceof SelfMatchingProcessQueryError) {
-      return { output: error.message };
+      return { output: error.message, status: "error" };
     }
     throw error;
   }
