@@ -6,9 +6,10 @@ import {
   isHiddenConversation,
 } from "./hidden-conversation-guard";
 import {
-  enqueueInboundUserMessage,
+  enqueueInboundUserMessageWithReason,
   getInboundClientMessageId,
 } from "./inbound-queue";
+import { persistInboundInput } from "./input-disposition";
 import {
   recordListenerInboundUserMessages,
   scheduleQueuePump,
@@ -98,6 +99,8 @@ export function dispatchInboundMessageWhenReady(params: {
   onInputAccepted?: (result: {
     accepted: boolean;
     disposition?: "started" | "queued";
+    /** Why the input was refused; omitted on success (`docs/51-6` §3.4). */
+    error?: string;
   }) => void;
 }): void {
   const {
@@ -116,6 +119,7 @@ export function dispatchInboundMessageWhenReady(params: {
   const acknowledgeInput = (result: {
     accepted: boolean;
     disposition?: "started" | "queued";
+    error?: string;
   }): void => {
     if (inputAcknowledged) return;
     inputAcknowledged = true;
@@ -162,17 +166,39 @@ export function dispatchInboundMessageWhenReady(params: {
       // ordering for WebSocket, app-server and HTTP callers. The direct
       // handoff below stays for non-content payloads (approval responses).
       if (shouldQueueInboundMessage(incoming)) {
-        const accepted = enqueueInboundUserMessage(runtime, incoming);
-        if (accepted) {
-          rememberAcceptedInputDisposition(runtime, clientMessageId, "queued");
-        }
-        acknowledgeInput({
-          accepted,
-          ...(accepted ? { disposition: "queued" } : {}),
+        // `docs/51-6` §3.1 invariant A: the ledger entry lands before the ack.
+        // The queue's batchId does not exist yet here, so the idempotency key
+        // is `(conversationId, clientMessageId)`; when the client sent none we
+        // mint one and hand the same value to the queue, which lets the
+        // dequeue cleanup address this entry.
+        const dispositionKey =
+          clientMessageId ?? `cm-submit-${crypto.randomUUID()}`;
+        const persisted = await persistInboundInput(incoming, {
+          idempotencyKey: dispositionKey,
         });
-        if (accepted) {
-          scheduleQueuePump(runtime, socket, options, processQueuedTurn);
+        if (!persisted.ok) {
+          acknowledgeInput({ accepted: false, error: persisted.reason });
+          return;
         }
+        acknowledgeInput({ accepted: true, disposition: "queued" });
+        const enqueued = enqueueInboundUserMessageWithReason(
+          runtime,
+          incoming,
+          dispositionKey,
+        );
+        if (!enqueued.ok) {
+          // Invariant B: keep the entry so startup replay retries the enqueue.
+          // The ack already said `queued`, and it must not be retracted — the
+          // message is accepted and on disk (`docs/51-6` §3.3).
+          trackListenerError(
+            "listener_state_enqueue_failed",
+            new Error(enqueued.reason),
+            "listener_inbound_dispatch",
+          );
+          return;
+        }
+        rememberAcceptedInputDisposition(runtime, clientMessageId, "queued");
+        scheduleQueuePump(runtime, socket, options, processQueuedTurn);
         return;
       }
 

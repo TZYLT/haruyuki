@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage, type Server } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
 import type { AddressInfo } from "node:net";
 import { hostname } from "node:os";
 import type { Duplex } from "node:stream";
@@ -135,6 +140,14 @@ export interface StartAppServerOptions {
   shouldRecordPong?: (connectionId: string) => boolean;
   /** @internal Test override for listener runtime initialization. */
   initializeRuntime?: (runtime: ListenerRuntime) => Promise<void>;
+  /**
+   * @internal Test override for the HTTP server factory. Lets a test drive the
+   * `listen` failure path (a bound port, a privileged port) without occupying a
+   * real port.
+   */
+  createHttpServer?: (
+    handler: (request: IncomingMessage, response: ServerResponse) => void,
+  ) => Server;
   /** Whether attached clients may start process-owned services. Defaults true. */
   startProcessServices?: boolean;
 }
@@ -239,6 +252,34 @@ export function parseAppServerListenUrl(
 
   const path = url.pathname === "/" ? DEFAULT_WS_PATH : url.pathname;
   return { host: normalizeListenHost(url.hostname), port, path };
+}
+
+/**
+ * Rewrite a `server.listen` failure into a message a user can act on, because
+ * the raw errno text (`listen EADDRINUSE: address already in use ...`) does not
+ * name the fix. The errno `code` is copied onto the replacement error and the
+ * original is kept as `cause`, so nothing is swallowed; callers that branch on
+ * `EADDRINUSE` (or log the underlying error) still work. Anything unrecognised
+ * is rethrown untouched.
+ */
+function describeListenError(
+  error: unknown,
+  listen: ParsedAppServerListenUrl,
+): Error {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  // `ws://host:0` asks the OS for a free port, so there is no port to blame:
+  // keep the placeholder rather than inventing a number the user would act on.
+  const port = listen.port === 0 ? "<port>" : String(listen.port);
+  const endpoint = `${listen.host}:${port}`;
+  let text: string;
+  if (code === "EADDRINUSE") {
+    text = `Port ${port} on ${listen.host} is already in use. Stop the other process or pass --listen ${endpoint}.`;
+  } else if (code === "EACCES") {
+    text = `Cannot bind ${endpoint}: permission denied.`;
+  } else {
+    return error instanceof Error ? error : new Error(String(error));
+  }
+  return Object.assign(new Error(text), { code, cause: error });
 }
 
 export async function startAppServer(
@@ -368,7 +409,8 @@ export async function startAppServer(
     });
   };
 
-  const server = createServer((request, response) => {
+  const createHttpServerImpl = options.createHttpServer ?? createServer;
+  const server = createHttpServerImpl((request, response) => {
     const requestUrl = getRequestUrl(request, listen.host);
     if (request.headers.origin) {
       options.onLog?.(
@@ -501,7 +543,7 @@ export async function startAppServer(
   } catch (error) {
     clearInterval(heartbeatInterval);
     if (ownsRuntime) runtime.intentionallyClosed = true;
-    throw error;
+    throw describeListenError(error, listen);
   }
 
   if (ownsRuntime) {

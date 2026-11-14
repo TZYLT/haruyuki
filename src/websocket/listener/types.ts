@@ -403,6 +403,8 @@ export interface InterruptPopulateInput {
   lastNeedsUserInputToolCallIds: string[];
   agentId: string;
   conversationId: string;
+  /** Why the pending approvals are being denied; defaults to an interrupt. */
+  denialReason?: string;
 }
 
 export interface InterruptToolReturn {

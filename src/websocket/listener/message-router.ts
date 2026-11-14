@@ -499,10 +499,12 @@ export function createListenerMessageHandler(
             processQueuedTurn,
             processIncomingMessage,
             trackListenerError,
-            onInputAccepted: ({ accepted, disposition }) =>
+            onInputAccepted: ({ accepted, disposition, error }) =>
               acknowledgeInput(
                 accepted,
-                accepted ? undefined : "Input was rejected by the queue",
+                accepted
+                  ? undefined
+                  : (error ?? "Input was rejected by the queue"),
                 disposition,
               ),
           });

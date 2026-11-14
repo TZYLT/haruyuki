@@ -18,7 +18,6 @@ import {
 } from "@/utils/message-queue-bridge";
 
 const GIB = 1024 ** 3;
-const SANDBOX_ENV = { HARUYUKI_MANAGED_CLOUD_RUNTIME: "1" };
 
 function fakeStatfs(totalBytes: number, availableBytes: number) {
   const calls: string[] = [];
@@ -81,16 +80,27 @@ describe("isDiskSpaceLow", () => {
 });
 
 describe("evaluateDiskSpaceReminder", () => {
-  test("does nothing outside managed Cloud sandboxes", () => {
+  test("a local runtime measures the volume and reports on the next turn", async () => {
+    // No managed-Cloud env: local runs are deliberately in scope too.
     const statfs = fakeStatfs(20 * GIB, 0.1 * GIB);
-    const result = evaluateDiskSpaceReminder({
+    const first = evaluateDiskSpaceReminder({
       workingDirectory: "/root",
       notified: false,
-      env: {},
+      nowMs: 0,
       statfsFn: statfs.fn,
     });
-    expect(result.text).toBeNull();
-    expect(statfs.calls).toEqual([]);
+    expect(first.text).toBeNull();
+    expect(statfs.calls).toEqual(["/root"]);
+
+    await flush();
+    const second = evaluateDiskSpaceReminder({
+      workingDirectory: "/root",
+      notified: first.notified,
+      nowMs: 1_000,
+      statfsFn: statfs.fn,
+    });
+    expect(second.text).toContain("LOW DISK SPACE");
+    expect(second.notified).toBe(true);
   });
 
   test("first turn does not wait on the filesystem; the next turn reports", async () => {
@@ -98,7 +108,6 @@ describe("evaluateDiskSpaceReminder", () => {
     const first = evaluateDiskSpaceReminder({
       workingDirectory: "/root/workspace",
       notified: false,
-      env: SANDBOX_ENV,
       nowMs: 0,
       statfsFn: statfs.fn,
     });
@@ -109,7 +118,6 @@ describe("evaluateDiskSpaceReminder", () => {
     const second = evaluateDiskSpaceReminder({
       workingDirectory: "/root/workspace",
       notified: first.notified,
-      env: SANDBOX_ENV,
       nowMs: 1_000,
       statfsFn: statfs.fn,
     });
@@ -132,7 +140,6 @@ describe("evaluateDiskSpaceReminder", () => {
       evaluateDiskSpaceReminder({
         workingDirectory: "/root",
         notified,
-        env: SANDBOX_ENV,
         nowMs,
         statfsFn: fn,
       });
@@ -167,7 +174,6 @@ describe("evaluateDiskSpaceReminder", () => {
     const result = evaluateDiskSpaceReminder({
       workingDirectory: "/root",
       notified: false,
-      env: SANDBOX_ENV,
       nowMs: 0,
       statfsFn: rejecting,
     });
@@ -196,7 +202,6 @@ describe("evaluateDiskSpaceReminder", () => {
 });
 
 describe("watchDiskSpaceDuring", () => {
-  const managed = { HARUYUKI_MANAGED_CLOUD_RUNTIME: "1" } as NodeJS.ProcessEnv;
   afterEach(() => {
     resetDiskSpaceAlertForTests();
     setMessageQueueAdder(null);
@@ -214,7 +219,7 @@ describe("watchDiskSpaceDuring", () => {
         free = 1.5 * GIB; // a long install fills the disk mid-batch
         await new Promise((resolve) => setTimeout(resolve, 30));
       },
-      { env: managed, statfsFn, intervalMs: 10 },
+      { statfsFn, intervalMs: 10 },
     );
     expect(takePendingDiskSpaceReminder()).toContain("LOW DISK SPACE");
     expect(takePendingDiskSpaceReminder()).toBeNull();
@@ -232,18 +237,15 @@ describe("watchDiskSpaceDuring", () => {
         conversationId: "conv-1",
       });
     await watchDiskSpaceDuring("/work", deliver, async () => {}, {
-      env: managed,
       statfsFn,
     });
     await new Promise((resolve) => setTimeout(resolve, 5));
     free = 0.5 * GIB; // 97.5% used
     await watchDiskSpaceDuring("/work", deliver, async () => {}, {
-      env: managed,
       statfsFn,
     });
     await new Promise((resolve) => setTimeout(resolve, 5));
     await watchDiskSpaceDuring("/work", deliver, async () => {}, {
-      env: managed,
       statfsFn,
     });
     await new Promise((resolve) => setTimeout(resolve, 5));

@@ -1,6 +1,5 @@
 import { statfs } from "node:fs/promises";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
-import { isManagedCloudRuntime } from "@/managed-cloud-runtime";
 import {
   addToMessageQueue,
   isQueueBridgeConnected,
@@ -134,10 +133,9 @@ let pushedLevel: AlertLevel = 0;
  */
 export async function checkDiskSpaceNow(
   path: string,
-  options: { env?: NodeJS.ProcessEnv; statfsFn?: StatfsFn } = {},
+  options: { statfsFn?: StatfsFn } = {},
 ): Promise<string | null> {
   try {
-    if (!isManagedCloudRuntime(options.env)) return null;
     const stats = await (options.statfsFn ?? statfs)(path);
     const sample = {
       path,
@@ -167,12 +165,10 @@ export async function watchDiskSpaceDuring<T>(
   deliver: (reminder: string) => void,
   work: () => Promise<T>,
   options: {
-    env?: NodeJS.ProcessEnv;
     statfsFn?: StatfsFn;
     intervalMs?: number;
   } = {},
 ): Promise<T> {
-  if (!isManagedCloudRuntime(options.env)) return work();
   const check = () =>
     void checkDiskSpaceNow(path, options).then((text) => {
       if (text) deliver(text);
@@ -229,14 +225,13 @@ export interface DiskSpaceReminderInput {
   workingDirectory: string;
   /** Per-conversation flag: true once the current low-disk episode was reported. */
   notified: boolean;
-  env?: NodeJS.ProcessEnv;
   nowMs?: number;
   statfsFn?: StatfsFn;
 }
 
 /**
- * Fire-and-forget low-disk check for managed Cloud sandboxes. The turn never
- * waits on the filesystem: it reads the last cached sample and schedules a
+ * Fire-and-forget low-disk check for every runtime, local included. The turn
+ * never waits on the filesystem: it reads the last cached sample and schedules a
  * fresh one for a later turn. Reports once per low-disk episode.
  */
 export function evaluateDiskSpaceReminder(input: DiskSpaceReminderInput): {
@@ -244,9 +239,6 @@ export function evaluateDiskSpaceReminder(input: DiskSpaceReminderInput): {
   notified: boolean;
 } {
   try {
-    if (!isManagedCloudRuntime(input.env)) {
-      return { text: null, notified: input.notified };
-    }
     refreshDiskSpaceSample(input.workingDirectory, {
       nowMs: input.nowMs,
       statfsFn: input.statfsFn,

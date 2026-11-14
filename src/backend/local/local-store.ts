@@ -37,6 +37,7 @@ import {
   shouldPersistSubagentHiddenBackfill,
   shouldUseDefaultLocalModel,
 } from "./local-agent-record";
+import { readAgentRecordFiles } from "./local-agent-record-file";
 import {
   LocalContextRewrites,
   type LocalTranscriptPersistOptions,
@@ -47,6 +48,7 @@ import {
   resolveConversationForDeletion,
 } from "./local-conversation-delete";
 import { selectLocalMessagesForFork } from "./local-conversation-fork";
+import { localConversationKey } from "./local-conversation-key";
 import { listLocalConversations } from "./local-conversation-list";
 import {
   forkContextMode,
@@ -2829,11 +2831,7 @@ export class LocalStore {
 
     const agentsDir = join(this.storageDir, "agents");
     if (existsSync(agentsDir)) {
-      for (const file of readdirSync(agentsDir)) {
-        if (!file.endsWith(".json") || file.startsWith("._")) continue;
-        const filePath = join(agentsDir, file);
-        const mtimeMs = statSync(filePath).mtimeMs;
-        const raw = readJsonFile<unknown>(filePath);
+      for (const { mtimeMs, raw } of readAgentRecordFiles(agentsDir)) {
         const agent = normalizeAgentRecord(raw, this.defaultAgentModel);
         if (agent?.id) {
           this.agents.set(agent.id, agent);
@@ -3361,8 +3359,6 @@ export class LocalStore {
   }
 
   private conversationKey(conversationId: string, agentId: string): string {
-    return conversationId === "default"
-      ? `default:${agentId}`
-      : `conversation:${conversationId}`;
+    return localConversationKey(conversationId, agentId);
   }
 }

@@ -54,6 +54,7 @@ export const APP_SUBDIRS = {
   channels: "channels",
   commands: "commands",
   extensions: "extensions",
+  listenerState: "listener-state",
   logs: "logs",
   modCache: "mod-cache",
   mods: "mods",

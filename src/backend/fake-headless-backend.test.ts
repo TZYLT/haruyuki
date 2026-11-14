@@ -88,6 +88,81 @@ describe("FakeHeadlessBackend", () => {
     expect(JSON.stringify(chunks)).toContain("pong");
   });
 
+  test("scopes active runs by agent when two agents share a conversation id", async () => {
+    const backend = new FakeHeadlessBackend("agent-a");
+    const runs = (
+      backend as unknown as {
+        runs: Map<string, { agent_id: string; status: string }>;
+      }
+    ).runs;
+    const runFor = (agentId: string) =>
+      [...runs.values()].find((run) => run.agent_id === agentId);
+
+    // Leave both streams unconsumed so both runs stay active.
+    await backend.createConversationMessageStream("default", {
+      agent_id: "agent-a",
+      messages: [{ role: "user", content: "from a" }],
+    } as ConversationMessageCreateBody);
+    await backend.createConversationMessageStream("default", {
+      agent_id: "agent-b",
+      messages: [{ role: "user", content: "from b" }],
+    } as ConversationMessageCreateBody);
+    expect(runFor("agent-a")?.status).toBe("running");
+    expect(runFor("agent-b")?.status).toBe("running");
+
+    // Default-conversation cancels address the agent id.
+    await backend.cancelConversation("agent-b");
+    expect(runFor("agent-b")?.status).toBe("cancelled");
+    expect(runFor("agent-a")?.status).toBe("running");
+
+    // Agent B's cleanup left agent A's ownership intact.
+    await expect(
+      backend.createConversationMessageStream("default", {
+        agent_id: "agent-a",
+        messages: [{ role: "user", content: "again" }],
+      } as ConversationMessageCreateBody),
+    ).rejects.toThrow("already has an active run");
+  });
+
+  test("releasing a stale run leaves a newer run's ownership intact", async () => {
+    const backend = new FakeHeadlessBackend("agent-a");
+    const internals = backend as unknown as {
+      runs: Map<string, { id: string; agent_id: string; status: string }>;
+      activeRunByConversation: Map<string, string>;
+      releaseActiveRun: (run: {
+        id: string;
+        conversation_id: string;
+        agent_id: string;
+      }) => void;
+    };
+
+    // Agent A owns the default conversation; agent B owns a separate scoped key.
+    await backend.createConversationMessageStream("default", {
+      agent_id: "agent-a",
+      messages: [{ role: "user", content: "from a" }],
+    } as ConversationMessageCreateBody);
+    const ownerRunId = internals.activeRunByConversation.get("default:agent-a");
+    expect(ownerRunId).toBeDefined();
+
+    // Cleanup for an older run of the same conversation must not free the key.
+    internals.releaseActiveRun({
+      id: "run-stale",
+      conversation_id: "default",
+      agent_id: "agent-a",
+    });
+    expect(internals.activeRunByConversation.get("default:agent-a")).toBe(
+      ownerRunId,
+    );
+
+    // The key is still enforced: a second turn for agent A is rejected.
+    await expect(
+      backend.createConversationMessageStream("default", {
+        agent_id: "agent-a",
+        messages: [{ role: "user", content: "again" }],
+      } as ConversationMessageCreateBody),
+    ).rejects.toThrow("already has an active run");
+  });
+
   test("persists pi-style local transcripts when storage is enabled", async () => {
     const storageDir = await mkdtemp(join(tmpdir(), "fake-headless-pi-"));
     const backend = new FakeHeadlessBackend("agent-fake-headless", undefined, {

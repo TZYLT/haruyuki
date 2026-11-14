@@ -41,6 +41,7 @@ import {
   SUBAGENT_LAUNCH_PROFILE_ENV,
 } from "@/utils/subagent-launch-marker";
 import { reportSubagentStdoutLoss } from "@/utils/subagent-stdout-failure";
+import { shouldStopForMaxTurns } from "@/websocket/listener/turn-max-turns";
 import { isAgentIdCompatibleWithBackend } from "./agent/agent-id";
 import type { ApprovalResult } from "./agent/approval-execution";
 import {
@@ -2128,8 +2129,17 @@ export async function handleHeadlessCommand(
   markMilestone("HEADLESS_FIRST_STREAM_START");
   measureSinceMilestone("headless-setup-total", "HEADLESS_CLIENT_READY");
   // Helper to check max turns limit using server-side step count from buffers
-  const checkMaxTurns = async (): Promise<void> => {
-    if (maxTurns !== undefined && buffers.usage.stepCount >= maxTurns) {
+  const checkMaxTurns = async (
+    stopReason: StopReasonType = "end_turn",
+    fallbackError: string | null = null,
+  ): Promise<void> => {
+    const reached = shouldStopForMaxTurns({
+      stopReason,
+      stepCount: buffers.usage.stepCount,
+      maxTurns,
+      fallbackError,
+    });
+    if (reached) {
       if (outputFormat === "stream-json") {
         const errorMsg: ErrorMessage = {
           type: "error",
@@ -2501,12 +2511,12 @@ export async function handleHeadlessCommand(
         await exitInterrupted();
       }
 
+      // `requires_approval` included: the cap ends the turn before the approval decision.
       if (
-        stopReason !== "requires_approval" &&
         !approvalPendingRecovery &&
         !(stopReason === "error" && fallbackError)
       ) {
-        await checkMaxTurns();
+        await checkMaxTurns(stopReason, fallbackError);
       }
 
       if (approvalPendingRecovery) {

@@ -20,6 +20,7 @@ import {
 } from "./connection";
 import { getInboundImageFailureMode } from "./image-policy";
 import { getInboundClientMessageIds } from "./inbound-queue";
+import { forgetInboundInput } from "./input-disposition";
 import {
   emitDequeuedUserMessage,
   emitLoopStatusUpdate,
@@ -206,6 +207,36 @@ function getDequeuedClientMessageIds(
 
 export function shouldQueueInboundMessage(parsed: IncomingMessage): boolean {
   return parsed.messages.some((payload) => "content" in payload);
+}
+
+/**
+ * Retire the `input-disposition.json` entries a just-consumed batch owns.
+ *
+ * Fire-and-forget: the pump must not wait on the ledger, and a slow disk must
+ * not delay the turn it just dequeued. A failure only costs a redundant replay
+ * attempt on the next start, which the idempotency key then absorbs.
+ */
+function forgetConsumedInputDisposition(
+  runtime: ConversationRuntime,
+  conversationId: string | undefined,
+  batch: DequeuedBatch,
+): void {
+  const scopeConversationId =
+    conversationId || runtime.conversationId || "default";
+  const clientMessageIds =
+    runtime.dequeuedClientMessageIdsByBatchId.get(batch.batchId) ?? [];
+  for (const clientMessageId of clientMessageIds) {
+    void forgetInboundInput(scopeConversationId, clientMessageId).catch(
+      (error: unknown) => {
+        debugWarn(
+          "Listen",
+          `Failed to forget consumed input disposition: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      },
+    );
+  }
 }
 
 export function consumeQueuedTurn(runtime: ConversationRuntime): {
@@ -477,6 +508,14 @@ async function drainQueuedMessages(
       }
 
       const { dequeuedBatch, queuedTurn } = consumedQueuedTurn;
+      // The ledger exists to replay input the queue had not consumed yet. Now
+      // that a turn owns this batch, drop its entries so a restart cannot
+      // enqueue the same messages a second time (`docs/51-6` §3.1).
+      forgetConsumedInputDisposition(
+        runtime,
+        queuedTurn.conversationId,
+        dequeuedBatch,
+      );
       // The counter write is best-effort and must not hold the pump: the first
       // write in a process creates the transcript directory and takes a file
       // lock (~180ms measured), which is enough to delay the next queued turn

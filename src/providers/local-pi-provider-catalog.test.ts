@@ -15,9 +15,11 @@ import {
   registerPiProvider,
 } from "@/backend/dev/pi-provider-mod-registry";
 import {
+  isResolvablePiModelHandle,
   PI_PROVIDER_SPECS,
   PI_TUI_DEFAULT_MODEL_IDS,
   PI_TUI_DEFAULTLESS_PROVIDER_IDS,
+  resolveProviderFromModelHandle,
   resolveProviderFromProviderType,
 } from "@/backend/dev/pi-provider-registry";
 import { listLocalModels } from "@/backend/local/local-model-config";
@@ -539,6 +541,53 @@ describe("local pi provider catalog", () => {
 
       expect(handles).toContain("deepseek/deepseek-flash");
       expect(handles).toContain("deepseek/deepseek-v4-pro");
+    } finally {
+      await rm(storageDir, { recursive: true, force: true });
+    }
+  });
+
+  test("local /model projection covers every catalog model of configured providers", async () => {
+    const storageDir = await mkdtemp(join(tmpdir(), "local-model-projection-"));
+    // The projection may try to discover auto-detected local endpoints; this
+    // test must not depend on the machine's model layer.
+    const networkDisabled = (async () => {
+      throw new Error("network disabled in test");
+    }) as unknown as typeof fetch;
+    try {
+      for (const provider of [
+        { providerType: "anthropic", providerName: "lc-anthropic" },
+        { providerType: "openai", providerName: "lc-openai" },
+        { providerType: "deepseek", providerName: "deepseek" },
+      ]) {
+        await createOrUpdateLocalProvider({
+          storageDir,
+          ...provider,
+          apiKey: "test-projection-key",
+        });
+      }
+
+      const models = await listLocalModels(storageDir, {
+        fetch: networkDisabled,
+      });
+      const handles = new Set(models.map((model) => model.handle));
+
+      // Every model pi-ai publishes for a configured provider is selectable
+      // by /model under the provider's handle prefix.
+      for (const provider of ["anthropic", "openai", "deepseek"] as const) {
+        const catalog =
+          getModels(provider as Parameters<typeof getModels>[0]) ?? [];
+        expect(catalog.length).toBeGreaterThan(0);
+        for (const model of catalog) {
+          expect(handles.has(`${provider}/${model.id}`)).toBe(true);
+        }
+      }
+
+      // ...and every projected row resolves back to a provider and a catalog
+      // model, so /model cannot offer a handle a turn cannot dispatch.
+      for (const model of models) {
+        expect(resolveProviderFromModelHandle(model.handle)).toBeDefined();
+        expect(isResolvablePiModelHandle(model.handle)).toBe(true);
+      }
     } finally {
       await rm(storageDir, { recursive: true, force: true });
     }
