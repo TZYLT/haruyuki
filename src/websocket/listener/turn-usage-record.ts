@@ -123,7 +123,17 @@ export function recordListenerTurnUsage(
   try {
     return appendUsageRecord(
       buildListenerTurnUsageRecord({ ...payload, snapshot }),
-    );
+    ).then((written) => {
+      // A dropped row (lock timeout, unwritable file) is an allowed outcome, but
+      // silence is what made missing spend invisible before: name the lost turn.
+      if (!written) {
+        debugLog(
+          "usage",
+          `dropped listener usage row: conversation=${payload.conversationId}`,
+        );
+      }
+      return written;
+    });
   } catch (error) {
     debugWarn(
       "usage",

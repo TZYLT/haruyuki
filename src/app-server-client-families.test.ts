@@ -84,6 +84,8 @@ type FamilyCase = {
   name: string;
   expectedType: string;
   responseType: string;
+  /** Payload fields the wrapper must forward verbatim onto the wire. */
+  body?: Record<string, unknown>;
   invoke: (client: AppServerClient) => Promise<unknown>;
 };
 
@@ -94,6 +96,11 @@ async function expectFamilyCorrelation(cases: FamilyCase[]): Promise<void> {
     const sent = sentCommand(socket);
     expect(sent.type, testCase.name).toBe(testCase.expectedType);
     expect(typeof sent.request_id, testCase.name).toBe("string");
+    // The discriminant alone does not prove the wrapper carried the payload:
+    // a helper that forgot the spread would still send a valid-looking frame.
+    if (testCase.body) {
+      expect(sent, testCase.name).toMatchObject(testCase.body);
+    }
 
     const response = {
       type: testCase.responseType,
@@ -586,6 +593,7 @@ describe("context pending / topics family helpers", () => {
         name: "contextPending",
         expectedType: "context_pending",
         responseType: "context_pending_response",
+        body: { conversation_id: "conv-1", agent_id: "agent-1" },
         invoke: (client) =>
           client.contextPending({
             conversation_id: "conv-1",
@@ -596,6 +604,7 @@ describe("context pending / topics family helpers", () => {
         name: "topicList",
         expectedType: "topic_list",
         responseType: "topic_list_response",
+        body: { conversation_id: "conv-1", agent_id: "agent-1" },
         invoke: (client) =>
           client.topicList({ conversation_id: "conv-1", agent_id: "agent-1" }),
       },
@@ -603,6 +612,12 @@ describe("context pending / topics family helpers", () => {
         name: "topicMark",
         expectedType: "topic_mark",
         responseType: "topic_mark_response",
+        body: {
+          conversation_id: "conv-1",
+          agent_id: "agent-1",
+          title: "Release train",
+          summary: "Cut 0.7.0",
+        },
         invoke: (client) =>
           client.topicMark({
             conversation_id: "conv-1",

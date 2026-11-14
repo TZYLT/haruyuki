@@ -125,9 +125,15 @@ export function removeAllListeningFilesForProcessExit(): void {
 /**
  * Idempotent, non-throwing removal of one published file. The exit hook and the
  * three shutdown paths all run it, so it must tolerate being called twice.
+ *
+ * It removes only what this process published. `--ws-url-file` takes an
+ * absolute path the user chose, and the startup-failure path calls this even
+ * when no write happened: unlinking unconditionally there would delete a file
+ * this process never created. Membership in the set is also what makes a
+ * second call a no-op rather than a second unlink.
  */
 export function removeListeningFile(targetPath: string): void {
-  liveListeningFiles.delete(targetPath);
+  if (!liveListeningFiles.delete(targetPath)) return;
   safeUnlink(targetPath);
 }
 
@@ -157,23 +163,30 @@ export function writeListeningFile(
   const temporaryPath = `${targetPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
 
   mkdirSync(dirname(targetPath), { recursive: true });
-  writeFileSync(
-    temporaryPath,
-    `${JSON.stringify(contents, null, 2)}\n`,
-    "utf8",
-  );
+  try {
+    writeFileSync(
+      temporaryPath,
+      `${JSON.stringify(contents, null, 2)}\n`,
+      "utf8",
+    );
 
-  for (let retry = 0; ; retry += 1) {
-    try {
-      rename(temporaryPath, targetPath);
-      break;
-    } catch (error) {
-      if (!isRetryableRenameError(error) || retry >= retries) {
-        safeUnlink(temporaryPath);
-        throw error;
+    for (let retry = 0; ; retry += 1) {
+      try {
+        rename(temporaryPath, targetPath);
+        break;
+      } catch (error) {
+        if (!isRetryableRenameError(error) || retry >= retries) {
+          throw error;
+        }
+        sleep(retryDelayMs);
       }
-      sleep(retryDelayMs);
     }
+  } catch (error) {
+    // A failed write or rename must not leave a half-written sibling behind:
+    // the directory belongs to the user, and a `.tmp` next to listening.json
+    // would outlive the failure.
+    safeUnlink(temporaryPath);
+    throw error;
   }
 
   liveListeningFiles.add(targetPath);

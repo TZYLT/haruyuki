@@ -51,6 +51,36 @@ export function contextPendingNotFoundText(conversationId: string): string {
 }
 
 /**
+ * The backend could not resolve the conversation for the requested agent.
+ *
+ * The existence gate can only prove the id; the read still has to resolve it
+ * from that agent's store. When the store answers "not found" the client gets
+ * this stable fact instead of the backend's free-form wording, which a client
+ * cannot classify — and which also covers the race where the gate listed an id
+ * that disappeared before the read.
+ */
+export const CONTEXT_PENDING_SCOPE_NOT_FOUND_TEXT =
+  "not_found: no conversation for that agent in this backend";
+
+/**
+ * The existence gate could not answer within its page.
+ *
+ * `summary_search` is a substring match over ids and summaries, returned
+ * newest-first, so a full page does not prove absence (an old id is contained
+ * in every newer id built on its prefix). The page is large enough for
+ * realistic stores; if it is still full the answer is "unknown", which is a
+ * different fact from `not_found` and gets its own text.
+ */
+export const CONTEXT_PENDING_CONVERSATION_UNVERIFIED_TEXT =
+  "not_available: the conversation could not be verified, so no pending report was produced";
+
+/**
+ * Upper bound on the existence gate's listing. The store scans every
+ * conversation either way, so a larger page costs no extra I/O.
+ */
+export const CONTEXT_PENDING_CONVERSATION_LOOKUP_LIMIT = 1000;
+
+/**
  * The slice of the local backend this handler needs. Duck-typed rather than
  * `instanceof LocalBackend` so a test double can answer without the whole
  * backend, and so a non-local backend falls out as `not_supported`.
@@ -111,17 +141,35 @@ async function respondContextPending(
     } satisfies ContextPendingResponseMessage);
   };
 
-  const backend = getBackend();
-  if (!isContextPendingCapable(backend)) {
-    fail(CONTEXT_PENDING_LOCAL_BACKEND_REQUIRED_TEXT);
-    return;
-  }
   try {
+    // A backend that cannot be constructed must still answer: a detached task
+    // that throws sends no frame, and the client would only see a timeout.
+    const backend = getBackend();
+    if (!isContextPendingCapable(backend)) {
+      fail(CONTEXT_PENDING_LOCAL_BACKEND_REQUIRED_TEXT);
+      return;
+    }
     // The gate runs before the read: `getContextPending` retrieves the
     // conversation, and the local backend's retrieve is a CREATE for an unknown
     // id. Listing is the only existence check here that never writes.
-    if (!(await conversationExists(command.conversation_id))) {
+    const existence = await conversationExists(command.conversation_id);
+    if (existence.status === "missing") {
       fail(contextPendingNotFoundText(command.conversation_id));
+      return;
+    }
+    if (existence.status === "unverified") {
+      fail(CONTEXT_PENDING_CONVERSATION_UNVERIFIED_TEXT);
+      return;
+    }
+    // The report mixes two repositories: the frozen snapshot belongs to the
+    // conversation, the memory delta to `agent_id`. A pair that names two
+    // different owners would report one agent's memory as another
+    // conversation's pending state — refuse it as not-found.
+    if (
+      existence.ownerAgentId !== undefined &&
+      existence.ownerAgentId !== command.agent_id
+    ) {
+      fail(CONTEXT_PENDING_SCOPE_NOT_FOUND_TEXT);
       return;
     }
     const report = await backend.getContextPending(
@@ -143,6 +191,12 @@ async function respondContextPending(
       report: toContextPendingWire(report),
     } satisfies ContextPendingResponseMessage);
   } catch (error) {
+    // A definitive store-level not-found is a refusal the gate also sends:
+    // keep it stable instead of forwarding backend wording to the wire.
+    if (error instanceof Error && error.name === "LocalBackendNotFoundError") {
+      fail(CONTEXT_PENDING_SCOPE_NOT_FOUND_TEXT);
+      return;
+    }
     fail(getErrorMessage(error));
   }
 }
@@ -156,17 +210,48 @@ async function respondContextPending(
  * listing — `include_hidden` because a hidden conversation is readable, and
  * `summary_search` because it narrows the page; the exact id equality is what
  * makes the answer exact.
+ *
+ * Three outcomes, not a boolean: `missing` (the id is unknown) and `unverified`
+ * (the page was full, or the listing failed) are different facts, and only the
+ * first may be reported as `not_found`. A found row also carries its owner so
+ * the caller can refuse a conversation/agent pair that names two agents.
  */
-async function conversationExists(conversationId: string): Promise<boolean> {
-  if (conversationId === "default") return true;
-  const page = await getBackend().listConversations({
-    summary_search: conversationId,
-    include_hidden: true,
-    limit: 20,
-  });
-  return pageItems<{ id?: unknown }>(page).some(
-    (row) => row.id === conversationId,
-  );
+async function conversationExists(
+  conversationId: string,
+): Promise<
+  | { status: "found"; ownerAgentId: string | undefined }
+  | { status: "missing" }
+  | { status: "unverified" }
+> {
+  if (conversationId === "default") {
+    // The implicit conversation is keyed by the requesting agent itself.
+    return { status: "found", ownerAgentId: undefined };
+  }
+  let page: unknown;
+  try {
+    page = await getBackend().listConversations({
+      summary_search: conversationId,
+      include_hidden: true,
+      limit: CONTEXT_PENDING_CONVERSATION_LOOKUP_LIMIT,
+    });
+  } catch {
+    return { status: "unverified" };
+  }
+  const rows = pageItems<{ id?: unknown; agent_id?: unknown }>(page);
+  const row = rows.find((candidate) => candidate.id === conversationId);
+  if (row) {
+    return {
+      status: "found",
+      ownerAgentId:
+        typeof row.agent_id === "string" && row.agent_id.length > 0
+          ? row.agent_id
+          : undefined,
+    };
+  }
+  // A full page cannot distinguish "absent" from "beyond this page".
+  return rows.length >= CONTEXT_PENDING_CONVERSATION_LOOKUP_LIMIT
+    ? { status: "unverified" }
+    : { status: "missing" };
 }
 
 /** Unwrap the SDK's page envelope the way `agents-conversations.ts` does. */

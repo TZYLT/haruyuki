@@ -58,10 +58,18 @@ function cachedDiskRuleWires(
   workingDirectory: string | null,
   now: number,
 ): PermissionRuleWire[] {
-  const key = workingDirectory ? resolve(workingDirectory) : "-";
+  // The harness root is part of the identity, not just the cwd: user-level
+  // rules live under `HARUYUKI_HOME`, and a cache keyed by cwd alone would keep
+  // serving the previous root's rules for the rest of the TTL when the root
+  // moves (tests redirect it per case; a process normally fixes it at start).
+  const user = getUserSettingsPaths();
+  const key = [
+    workingDirectory ? resolve(workingDirectory) : "-",
+    user.canonical,
+    user.legacy,
+  ].join("\u0000");
   const hit = diskRulesByWorkingDirectory.get(key);
   if (hit && hit.expiresAt > now) return hit.rules;
-  const user = getUserSettingsPaths();
   const sources: Array<[string, Scope]> = [
     [user.legacy, "user"],
     [user.canonical, "user"],

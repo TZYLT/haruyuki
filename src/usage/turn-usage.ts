@@ -8,11 +8,7 @@
  */
 import type { SessionStats, TrajectoryStatsSnapshot } from "@/agent/stats";
 import { appendUsageRecord, buildUsageRecord } from "@/usage/ledger";
-import {
-  consumeScheduledRunContext,
-  type ScheduledRunContext,
-  type ScheduledRunTurnOutcome,
-} from "@/usage/scheduled-run-context";
+import { consumeScheduledRunContext } from "@/usage/scheduled-run-context";
 
 export interface TurnUsageIdentity {
   agentId: string | null;
@@ -56,7 +52,7 @@ export function appendTurnUsageFromSnapshot(
     ...(identity.conversationId
       ? { conversationId: identity.conversationId }
       : {}),
-  }) as (ScheduledRunContext & { outcome?: ScheduledRunTurnOutcome }) | null;
+  });
   const record = buildUsageRecord({
     agentId: identity.agentId ?? "unknown",
     model: identity.model ?? "unknown",

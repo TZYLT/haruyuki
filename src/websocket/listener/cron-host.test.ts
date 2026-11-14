@@ -19,10 +19,18 @@ import {
 } from "bun:test";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
+import { SessionStats } from "@/agent/stats";
 import type { ScheduleTaskV2 } from "@/cron/cron-types";
 import { getCronRunLogPath, readCronRunLogEntries } from "@/cron/run-log";
-import type { DequeuedBatch } from "@/queue/queue-runtime";
+import type {
+  ApprovalResultQueueItem,
+  DequeuedBatch,
+} from "@/queue/queue-runtime";
 import { readUsageLedger } from "@/usage/ledger";
+import {
+  __testResetScheduledRunContext,
+  peekScheduledRunContext,
+} from "@/usage/scheduled-run-context";
 import {
   ensureConversationQueueRuntime,
   getOrCreateScopedRuntime,
@@ -37,6 +45,10 @@ import {
 } from "@/websocket/listener/runtime";
 import { notifyStreamObservers } from "@/websocket/listener/stream-observers";
 import { LocalListenerTransport } from "@/websocket/listener/transport";
+import {
+  type ListenerTurnLedgerPayload,
+  recordListenerTurnUsage,
+} from "@/websocket/listener/turn-usage-record";
 import type {
   ConversationRuntime,
   IncomingMessage,
@@ -597,6 +609,38 @@ async function waitFor(
   }
 }
 
+/** A turn's ledger payload, with one drained stream's spend on its trajectory. */
+function ledgerPayloadOf(conversationId: string): ListenerTurnLedgerPayload {
+  const stats = new SessionStats();
+  stats.accumulateTrajectory({
+    apiDurationMs: 1_000,
+    usageDelta: {
+      promptTokens: 120,
+      completionTokens: 40,
+      totalTokens: 160,
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      stepCount: 0,
+    },
+    usageSteps: 1,
+  });
+  return {
+    agentId: "agent-1",
+    conversationId,
+    model: "m",
+    stopReason: "end_turn",
+    wallMs: 2_000,
+    stats,
+    usage: {
+      prompt_tokens: 120,
+      completion_tokens: 40,
+      total_tokens: 160,
+      step_count: 0,
+    },
+  };
+}
+
 describe("listener cron runner: cancelling and timing out a live turn (F4)", () => {
   test("a mid-turn timeout aborts the turn it started", async () => {
     const { runner } = makeRunner({
@@ -808,5 +852,114 @@ describe("listener cron runner: permission state (F9)", () => {
     expect(state.mode).toBe("standard");
     // The run's unattended flag is still cleared.
     expect(state.unattended).toBeUndefined();
+  });
+});
+
+describe("listener cron runner: scheduled-run context (usage ledger)", () => {
+  // A leaked context would silence the next interactive turn's ledger row for
+  // this conversation, so no test may leave one behind.
+  afterEach(() => {
+    __testResetScheduledRunContext();
+  });
+
+  test("the run's context is set for the turn and cleared when it ends", async () => {
+    const during: Array<string | null> = [];
+    const { runner } = makeRunner({
+      processQueuedTurn: async (queuedTurn, batch) => {
+        // This is the moment the real turn's terminal writer peeks (B-01a).
+        during.push(
+          peekScheduledRunContext(queuedTurn.conversationId)?.runId ?? null,
+        );
+        await terminalTurn(listener)(queuedTurn, batch);
+      },
+    });
+
+    const result = await runner.run({
+      task: task(),
+      runId: "run-ctx",
+      occurrence: "2026-10-28T03:00:00.000Z",
+      signal: signal(),
+    });
+
+    expect(result.outcome).toBe("success");
+    expect(during).toEqual(["run-ctx"]);
+    expect(peekScheduledRunContext("conv-1")).toBeNull();
+  });
+
+  test("a queue-full early return still clears the context", async () => {
+    let releaseValidation: () => void = () => {};
+    const validationGate = new Promise<void>((resolve) => {
+      releaseValidation = () => resolve();
+    });
+    const { runner } = makeRunner({
+      resolveExistingTarget: async () => {
+        await validationGate;
+        return "ok" as const;
+      },
+    });
+    const pending = runner.run({
+      task: task(),
+      runId: "run-full",
+      occurrence: "2026-10-28T03:00:00.000Z",
+      signal: signal(),
+    });
+
+    // Fill the conversation queue to its hard ceiling while the run is inside
+    // `runPrompt` (past the busy wait), so the run's own enqueue is rejected.
+    // Non-coalescable items: a coalescable one would be dropped at the soft
+    // limit instead of growing the queue to the ceiling.
+    const conversation = scopedRuntime();
+    let filled = 0;
+    while (
+      conversation.queueRuntime.enqueue({
+        kind: "approval_result",
+        source: "system",
+        text: `fill-${filled}`,
+      } as Omit<ApprovalResultQueueItem, "id" | "enqueuedAt">) !== null
+    ) {
+      filled += 1;
+    }
+    expect(filled).toBeGreaterThan(0);
+    expect(conversation.queueRuntime.length).toBe(filled);
+    releaseValidation();
+
+    const result = await pending;
+    expect(result.outcome).toBe("failed");
+    expect(result.error).toBe("the conversation queue is full");
+    // The early return goes through the same finally: no stale context, or this
+    // conversation's later user turns would never be billed again.
+    expect(peekScheduledRunContext("conv-1")).toBeNull();
+    // Nothing was billed: no turn ran, and the host's row only exists for a run.
+    expect(await readUsageLedger({ prune: false })).toHaveLength(0);
+  });
+
+  test("the turn writer yields, so the run bills exactly one row", async () => {
+    const seen: { writerReturned: boolean | null } = { writerReturned: null };
+    const { runner } = makeRunner({
+      processQueuedTurn: async (queuedTurn, batch) => {
+        // What turn.ts's terminal does: the listener writer peeks the scheduled
+        // context before appending, and yields when a run owns the turn.
+        seen.writerReturned = await recordListenerTurnUsage(
+          ledgerPayloadOf(queuedTurn.conversationId ?? "conv-1"),
+        );
+        await terminalTurn(listener)(queuedTurn, batch);
+      },
+    });
+
+    await runner.run({
+      task: task(),
+      runId: "run-once",
+      occurrence: "2026-10-28T03:00:00.000Z",
+      signal: signal(),
+    });
+
+    // Without the context this writer appends an `interactive` row with the same
+    // tokens — the double write this test exists to keep out.
+    expect(seen.writerReturned).toBe(false);
+    const records = await readUsageLedger({ prune: false });
+    expect(records).toHaveLength(1);
+    expect(records[0]?.source).toBe("cron");
+    expect(records[0]?.runId).toBe("run-once");
+    expect(records[0]?.sessionId).toBe("conv-1");
   });
 });

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TrajectoryStatsSnapshot } from "@/agent/stats";
+import { SessionStats } from "@/agent/stats";
 import { readUsageLedger, usageLedgerPath } from "@/usage/ledger";
 import {
   __testResetScheduledRunContext,
@@ -110,37 +111,49 @@ describe("appendTurnUsageFromSnapshot", () => {
     expect(record?.sessionId).toBeUndefined();
   });
 
-  test("cost and apiMs are the sum of the turn's segments, not the last one", async () => {
+  test("the row carries the turn's summed segments, not the last drain's", async () => {
     await makeTempRoot();
 
     // Two drains in one turn: an approval continuation starts a second stream.
-    const first = snapshotOf({ apiMs: 1_200, wallMs: 2_000 });
-    const second = snapshotOf({
-      apiMs: 800,
-      wallMs: 2_500,
-      usageSteps: 1,
-      cost: {
-        input: 0.2,
-        cacheRead: 0.2,
-        cacheWrite: 0.2,
+    // `SessionStats` is what sums them, and the writer receives that one ended
+    // snapshot — so a turn that needed two streams still appends exactly one row.
+    const stats = new SessionStats();
+    stats.accumulateTrajectory({
+      apiDurationMs: 1_200,
+      usageCost: {
+        input: 0.1,
+        cacheRead: 0,
+        cacheWrite: 0,
         output: 0.2,
-        total: 2,
+        total: 0.3,
       },
+      usageSteps: 2,
     });
-    await appendTurnUsageFromSnapshot(first, {
-      agentId: "agent-1",
-      model: "m",
+    stats.accumulateTrajectory({
+      apiDurationMs: 800,
+      usageCost: {
+        input: 0.4,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 0.5,
+        total: 0.9,
+      },
+      usageSteps: 1,
     });
-    await appendTurnUsageFromSnapshot(second, {
+    const snapshot = stats.endTrajectory();
+    expect(snapshot).not.toBeNull();
+
+    await appendTurnUsageFromSnapshot(snapshot as TrajectoryStatsSnapshot, {
       agentId: "agent-1",
       model: "m",
     });
 
     const records = await readUsageLedger();
-    expect(records.map((record) => record.apiMs)).toEqual([1_200, 800]);
-    // Each row carries its own segment's cost; the turn's spend is the sum, never
-    // just the last drain's numbers.
-    expect(records.map((record) => record.cost?.total)).toEqual([1, 2]);
+    expect(records).toHaveLength(1);
+    // Both segments counted once: 1_200 + 800 ms and 0.3 + 0.9.
+    expect(records[0]?.apiMs).toBe(2_000);
+    expect(records[0]?.steps).toBe(3);
+    expect(records[0]?.cost?.total).toBeCloseTo(1.2, 10);
   });
 
   test("a scheduled turn is tagged, and consuming it is the runner's signal", async () => {

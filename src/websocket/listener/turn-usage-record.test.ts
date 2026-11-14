@@ -118,20 +118,17 @@ describe("buildListenerTurnUsageRecord", () => {
     expect(record.tsHour).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}$/);
   });
 
-  test("a turn that never drained a stream is not written at all", async () => {
+  test("a turn with no trajectory writes nothing, and a real one writes once", async () => {
     await makeTempRoot();
 
-    const written = await recordListenerTurnUsage(payloadOf());
+    // No stream was drained: there is no spend to record, not even a zero row.
+    expect(
+      await recordListenerTurnUsage(payloadOf({ stats: new SessionStats() })),
+    ).toBe(false);
 
-    expect(written).toBe(true);
-    // The trajectory was ended by the write; a second turn cannot resurrect it.
-    const stats = payloadOf({
-      stats: (() => {
-        const empty = new SessionStats();
-        return empty;
-      })(),
-    });
-    expect(await recordListenerTurnUsage(stats)).toBe(false);
+    // A turn that did drain writes its row; the write ends the trajectory, so a
+    // second turn cannot resurrect it.
+    expect(await recordListenerTurnUsage(payloadOf())).toBe(true);
     expect(await readUsageLedger({ prune: false })).toHaveLength(1);
   });
 

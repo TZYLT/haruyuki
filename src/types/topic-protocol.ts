@@ -77,9 +77,12 @@ export interface TopicBlockWire {
 /**
  * Read the topic list of one conversation.
  *
- * `agent_id` is optional: the local backend resolves the owning agent from the
- * conversation, and an agent-free conversation resolves its own execution agent.
- * Sending it narrows that resolution; omitting it is not an error.
+ * `agent_id` narrows the owning-agent resolution and is omitted by callers that
+ * let the backend resolve it from the conversation. The implicit `default`
+ * conversation is the exception: that id is keyed per agent
+ * (`default:<agent_id>`), never listed, and reading it materializes the key, so
+ * `agent_id` is required in effect there — a request without one is refused
+ * with `not_available` rather than resolved to another agent's conversation.
  */
 export interface TopicListCommand {
   type: "topic_list";
@@ -122,6 +125,10 @@ export interface TopicListResponseMessage {
  *
  * The command only writes. A client that wants the blocks asks for
  * `topic_list` again, so neither command hides a read inside a write.
+ *
+ * `agent_id` follows the same rule as `topic_list`: it is optional for a listed
+ * conversation and required in effect for the implicit `default` one, because
+ * that id alone names no conversation and is created on the first touch.
  */
 export interface TopicMarkCommand {
   type: "topic_mark";

@@ -50,6 +50,10 @@ import { hiddenStandaloneProvenance } from "@/types/conversation-provenance";
 import type { UsageStatistics } from "@/types/protocol";
 import type { StopReasonType } from "@/types/protocol_v2";
 import { appendUsageRecord, buildUsageRecord } from "@/usage/ledger";
+import {
+  clearScheduledRunContext,
+  setScheduledRunContext,
+} from "@/usage/scheduled-run-context";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { ensureConversationQueueRuntime } from "@/websocket/listener/conversation-runtime";
 import {
@@ -643,6 +647,20 @@ export function createListenerCronRunner(
     let observed: TurnTerminalObserver | null = null;
 
     try {
+      // This host writes the run's ledger row itself (`recordPromptUsage` below),
+      // so the turn's own writer must yield or the same turn is billed twice: the
+      // listener process never runs the TUI host that sets this context
+      // (`cli/helpers/schedule-prompt.ts`), so leaving it unset would make
+      // `turn-usage-record.ts`'s gate inert and add an `interactive` row with the
+      // same tokens. Set inside the try so every early return and throw clears it,
+      // and before `enqueue` so the turn can never observe it missing.
+      setScheduledRunContext({
+        runId,
+        taskId: task.id,
+        source: "cron",
+        agentId: task.agentId,
+        conversationId: scopedConversationId,
+      });
       // `Omit<QueueItem, ...>` is a union, so a `cron_prompt` literal cannot be
       // assigned without narrowing; the old scheduler cast the same way.
       const queued = conversationRuntime.queueRuntime.enqueue({
@@ -694,6 +712,9 @@ export function createListenerCronRunner(
           : {}),
       };
     } finally {
+      // First: a context left behind would silence the next interactive turn of
+      // this conversation (the writer's gate is a peek, so nothing else clears it).
+      clearScheduledRunContext(scopedConversationId);
       observed?.dispose();
       restorePermissionState();
     }

@@ -266,6 +266,42 @@ describe("writeListeningFile", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("a failed rename leaves the previously published file intact", () => {
+    const root = makeTempDir();
+    try {
+      const target = join(root, "listening.json");
+      writeFileSync(target, '{"previous":true}', "utf8");
+
+      expect(() =>
+        writeListeningFile(
+          target,
+          {
+            url: "ws://127.0.0.1:4508",
+            controlUrl: "ws://127.0.0.1:4508/control",
+            pid: 14,
+            started: "2026-11-13T00:00:08.000Z",
+          },
+          {
+            sleep: () => {},
+            rename: () => {
+              throw Object.assign(new Error("EPERM: operation not permitted"), {
+                code: "EPERM",
+              });
+            },
+          },
+        ),
+      ).toThrow("EPERM");
+
+      // A reader keeps the last complete file rather than a partial or a gap.
+      expect(readFileSync(target, "utf8")).toBe('{"previous":true}');
+      expect(readdirSync(root).filter((name) => name.endsWith(".tmp"))).toEqual(
+        [],
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("removeListeningFile", () => {
@@ -301,6 +337,25 @@ describe("removeListeningFile", () => {
       expect(() =>
         removeListeningFile(join(root, "never-existed")),
       ).not.toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("does not delete a file this process never published", () => {
+    const root = makeTempDir();
+    try {
+      // The shutdown and startup-failure paths call the remover whenever the
+      // flag was given, even if no write ever happened. The flag names a path
+      // the user chose, so removing an unpublished file would delete one this
+      // process never created.
+      const target = join(root, "user-owned.json");
+      writeFileSync(target, '{"keep":true}', "utf8");
+
+      removeListeningFile(target);
+
+      expect(existsSync(target)).toBe(true);
+      expect(readFileSync(target, "utf8")).toBe('{"keep":true}');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

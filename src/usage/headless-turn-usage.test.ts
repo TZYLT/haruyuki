@@ -229,11 +229,18 @@ describe("headless bidirectional wiring", () => {
       "utf-8",
     );
 
+    // Scope the search to the REPL: the one-shot path also calls the automated
+    // writer, so a file-wide `indexOf` would compare across two functions and
+    // assert nothing about this pair.
+    const replStart = source.indexOf("async function runBidirectionalMode(");
+    expect(replStart).toBeGreaterThan(-1);
+    const repl = source.slice(replStart);
+
     // Both writers are called from the same turn ending, in that order: the
     // tagged child is billed by the automated writer, everyone else by the
     // interactive one, and the tag gate is what makes them exclusive.
-    const automatedAt = source.indexOf("await recordAutomatedTurnUsage({");
-    const interactiveAt = source.indexOf("await recordHeadlessTurnUsage({");
+    const automatedAt = repl.indexOf("await recordAutomatedTurnUsage({");
+    const interactiveAt = repl.indexOf("await recordHeadlessTurnUsage({");
     expect(automatedAt).toBeGreaterThan(-1);
     expect(interactiveAt).toBeGreaterThan(automatedAt);
     expect(source).toContain(

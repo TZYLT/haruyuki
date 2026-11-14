@@ -16,6 +16,7 @@ import type {
   TopicMarkerWire,
   TopicMarkResponseMessage,
 } from "@/types/topic-protocol";
+import { debugLog } from "@/utils/debug";
 import { getErrorMessage } from "@/utils/error";
 import {
   HIDDEN_CONVERSATION_READ_ONLY,
@@ -70,8 +71,18 @@ export const TOPIC_CONVERSATION_UNVERIFIED_TEXT =
 export const TOPIC_CONTEXT_EMPTY_TEXT =
   "not_available: the conversation has no in-context message to anchor a topic marker to; nothing was written";
 
-/** Upper bound on the list page the existence gate narrows with `summary_search`. */
-const TOPIC_CONVERSATION_LOOKUP_LIMIT = 100;
+/**
+ * Upper bound on the list page the existence gate narrows with `summary_search`.
+ *
+ * The filter is a substring match on the id *and* the summary, returned
+ * newest-first, so a full page does not prove absence: an old id is matched by
+ * every newer id that contains it (`local-conv-1` inside `local-conv-10`,
+ * `local-conv-100`, …) and by any summary that mentions it. The page is large
+ * enough that realistic stores resolve in one scan — the store scans every
+ * conversation either way, so the page size costs no extra I/O — and a page
+ * that is still full without the exact id is `unavailable`, never `missing`.
+ */
+export const TOPIC_CONVERSATION_LOOKUP_LIMIT = 1000;
 
 type TopicsResponder = (payload: unknown) => boolean;
 
@@ -82,9 +93,20 @@ type TopicsResponder = (payload: unknown) => boolean;
  * id is unknown) and `unavailable` (the backend could not answer) lead to
  * different wire errors, and the write path must be able to refuse both without
  * mistaking either for "found, and therefore writable".
+ *
+ * A found result carries the agent the backend calls must use and its source.
+ * `owner` is the conversation row's own agent, `command` is the verified agent
+ * of the implicit `default` conversation, and `unresolved` is the one branch
+ * that is deliberately unverified (an agent-free row read without a client
+ * agent id; see the gate's docstring).
  */
 export type TopicConversationAccess =
-  | { status: "found"; hidden: boolean; agentId: string | undefined }
+  | {
+      status: "found";
+      hidden: boolean;
+      agentId: string | undefined;
+      agentIdSource: "owner" | "command" | "unresolved";
+    }
   | { status: "missing" }
   | { status: "unavailable"; reason: string };
 
@@ -121,18 +143,34 @@ export function topicConversationHidden(row: unknown): boolean {
  * a client issues when a panel opens or refreshes, and the reason the route
  * documents "no high-frequency polling".
  *
- * `"default"` is answered without a query: `listLocalConversations` filters that
- * id out on purpose (`id !== "default"`), and every agent owns its `default`
- * conversation from `createAgent`, so it is never an orphan id whose creation
- * the gate exists to prevent.
+ * `"default"` cannot be answered from a listing: `listLocalConversations`
+ * filters that id out on purpose (`id !== "default"`), and the conversation is
+ * keyed per agent (`default:<agent_id>`). The agent is therefore the only
+ * non-creating proof of existence this id has, and it is required before the id
+ * goes anywhere else: `listTopics` and `markTopic` reach `ensureConversation`,
+ * so an unproven agent — omitted, mistyped, or naming no agent — would make the
+ * backend CREATE `conversations/default:<agent>` on a read (R3, §7.3). Only a
+ * positive `retrieveAgent` answer is `found`; an agent the store reports absent
+ * is `missing`, and a store that cannot answer is `unavailable`. Neither
+ * degrades into "therefore writable" (R13).
+ *
+ * Every other id is paired with its owner: a caller-supplied `agent_id` never
+ * overrides the agent the listing reports, so the later backend calls run in
+ * the conversation's scope rather than the client's. A named agent that
+ * disagrees with the row is `missing` (the same stable not-found text; the
+ * owner is not leaked), and a client-named agent on an agent-free row is
+ * `unavailable` because the list exposes no execution agent to check it
+ * against. The only unverified branch is an agent-free row read with no
+ * `agent_id`: the backend then resolves its own `agent-free:<id>` execution
+ * agent, and the write path is already refused earlier by the hidden gate.
  */
 export async function resolveTopicConversationAccess(
-  backend: Pick<Backend, "listConversations">,
+  backend: Pick<Backend, "listConversations" | "retrieveAgent">,
   conversationId: string,
   agentId?: string,
 ): Promise<TopicConversationAccess> {
   if (conversationId === "default") {
-    return { status: "found", hidden: false, agentId };
+    return resolveImplicitDefaultAccess(backend, agentId);
   }
   let rows: ConversationListRow[];
   try {
@@ -146,18 +184,88 @@ export async function resolveTopicConversationAccess(
     return { status: "unavailable", reason: getErrorMessage(error) };
   }
   const row = rows.find((candidate) => candidate.id === conversationId);
-  if (!row) return { status: "missing" };
+  if (!row) {
+    // A full page cannot distinguish "absent" from "beyond this page". The two
+    // are different wire facts, and only the former may say not_found.
+    return rows.length >= TOPIC_CONVERSATION_LOOKUP_LIMIT
+      ? {
+          status: "unavailable",
+          reason: "the conversation list page was full before the id was found",
+        }
+      : { status: "missing" };
+  }
   // An agent-free conversation reports `agent_id: null`; leaving it undefined
   // lets the backend resolve its own execution agent instead of guessing one.
   const ownedAgentId =
     typeof row.agent_id === "string" && row.agent_id.length > 0
       ? row.agent_id
       : undefined;
+  const hidden = topicConversationHidden(row);
+  if (ownedAgentId === undefined) {
+    // The list projects `agent_id: null` for an agent-free conversation and
+    // does not expose the `agent-free:<id>` execution agent it resolves
+    // internally, so a client-named agent cannot be checked against anything.
+    // Trusting it would run the read in a scope nothing verified; refuse it
+    // (R13). With no agent id the backend resolves its own execution agent,
+    // which is the only unverified branch and is read-only (a mark on this
+    // hidden conversation is refused by the hidden gate before this point).
+    if (agentId !== undefined) {
+      return {
+        status: "unavailable",
+        reason:
+          "an agent-free conversation has no owner to verify the supplied agent_id against",
+      };
+    }
+    return {
+      status: "found",
+      hidden,
+      agentId: undefined,
+      agentIdSource: "unresolved",
+    };
+  }
+  if (agentId !== undefined && agentId !== ownedAgentId) {
+    // Never let the command override the owner. The refusal does not name the
+    // owner: from this caller's point of view the id names no conversation.
+    return { status: "missing" };
+  }
   return {
     status: "found",
-    hidden: topicConversationHidden(row),
-    agentId: agentId ?? ownedAgentId,
+    hidden,
+    agentId: ownedAgentId,
+    agentIdSource: "owner",
   };
+}
+
+/**
+ * Resolve the implicit `default` conversation without creating it.
+ *
+ * `default` is keyed per agent (`default:<agent_id>`) and filtered out of every
+ * listing, so the id alone names no conversation. The store creates the key on
+ * demand (`ensureConversation`), which both topic commands reach — so the agent
+ * has to be proven here, before either one runs. `retrieveAgent` is the
+ * non-creating probe: the local backend runs the store with strict agent access,
+ * so an unknown id throws instead of materializing an agent.
+ */
+async function resolveImplicitDefaultAccess(
+  backend: Pick<Backend, "retrieveAgent">,
+  agentId: string | undefined,
+): Promise<TopicConversationAccess> {
+  if (!agentId) {
+    return {
+      status: "unavailable",
+      reason: "the implicit default conversation needs an agent_id",
+    };
+  }
+  try {
+    await backend.retrieveAgent(agentId);
+  } catch (error) {
+    // A definitive absence and an unanswerable store are different facts: only
+    // the store's own not-found answer may claim the conversation is missing.
+    return error instanceof Error && error.name === "LocalBackendNotFoundError"
+      ? { status: "missing" }
+      : { status: "unavailable", reason: getErrorMessage(error) };
+  }
+  return { status: "found", hidden: false, agentId, agentIdSource: "command" };
 }
 
 /**
@@ -286,6 +394,11 @@ export async function respondTopicList(
     return;
   }
   if (access.status === "unavailable") {
+    debugLog(
+      "Listen",
+      "topic_list conversation could not be verified",
+      access.reason,
+    );
     send(failure(command, TOPIC_CONVERSATION_UNVERIFIED_TEXT));
     return;
   }
@@ -385,6 +498,11 @@ export async function respondTopicMark(
     return;
   }
   if (access.status === "unavailable") {
+    debugLog(
+      "Listen",
+      "topic_mark conversation could not be verified",
+      access.reason,
+    );
     send(markFailure(command, TOPIC_CONVERSATION_UNVERIFIED_TEXT));
     return;
   }
@@ -467,7 +585,21 @@ export function handleTopicsProtocolCommand(
         "listener_topics_send_failed",
         "listener_topics_protocol",
       );
-    const backend = getBackend();
+    // A backend that cannot be constructed would otherwise leave the detached
+    // task throwing before any responder ran, and the client would only see a
+    // timeout. Answer with the same "could not be verified" fact as an
+    // unanswerable gate; the throw still reaches the listener error tracker.
+    let backend: ReturnType<typeof getBackend>;
+    try {
+      backend = getBackend();
+    } catch {
+      send(
+        isTopicListCommand(command)
+          ? failure(command, TOPIC_CONVERSATION_UNVERIFIED_TEXT)
+          : markFailure(command, TOPIC_CONVERSATION_UNVERIFIED_TEXT),
+      );
+      return;
+    }
     if (isTopicListCommand(command)) {
       await respondTopicList(command, backend, send);
       return;

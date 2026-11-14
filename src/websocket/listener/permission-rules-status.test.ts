@@ -179,6 +179,29 @@ describe("buildPermissionRulesProjection", () => {
     expect(scopesFor(fresh, "Bash(before)")).toEqual([]);
   });
 
+  test("the cache is keyed by the harness root, not only the working directory", () => {
+    writeSettings(userSettingsPath(), { allow: ["Read(home-one)"] });
+    const start = 5_000;
+    expect(
+      scopesFor(
+        buildPermissionRulesProjection(workingDirectory, start),
+        "Read(home-one)",
+      ),
+    ).toEqual(["user"]);
+
+    process.env.HARUYUKI_HOME = join(tempRoot, "home-two");
+    writeSettings(userSettingsPath(), { allow: ["Read(home-two)"] });
+
+    const second = buildPermissionRulesProjection(
+      workingDirectory,
+      start + PERMISSION_RULES_TTL_MS - 1,
+    );
+    // Same cwd inside the TTL, but a different harness root: the cached entry
+    // belongs to the old root and must not answer for the new one.
+    expect(scopesFor(second, "Read(home-two)")).toEqual(["user"]);
+    expect(scopesFor(second, "Read(home-one)")).toEqual([]);
+  });
+
   test("unparsable and shapeless settings files are skipped, not thrown", () => {
     mkdirSync(dirname(projectSettingsPath()), { recursive: true });
     writeFileSync(projectSettingsPath(), "{ not json");

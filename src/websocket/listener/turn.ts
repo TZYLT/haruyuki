@@ -202,10 +202,8 @@ async function handleIncomingMessageInner(
         ...(runtime.executionSettings
           ? { usage: buildTurnUsage(buffers.usage) }
           : {}),
-        // Unconditional, unlike the wire `usage` above: the ledger row is written
-        // for every turn whether or not the runtime carries execution settings.
-        // Only after `transition.finished` does the terminal layer write it, so a
-        // stale or duplicate finalizer still records nothing.
+        // Unconditional, unlike the wire `usage` above: every turn gets a row;
+        // only a finished transition writes it, so a stale one records nothing.
         ledgerUsage: {
           agentId: agentId ?? null,
           conversationId,
@@ -301,7 +299,9 @@ async function handleIncomingMessageInner(
     let turnInput = setup.turnInput;
     const inboundUserTranscriptLines = setup.inboundUserTranscriptLines;
     const overrideModel = setup.overrideModel;
-    turnModel = overrideModel ?? null;
+    // `overrideModel` is set only by a mod-mutated input; otherwise the agent's.
+    turnModel =
+      overrideModel ?? setup.getCachedAgent()?.llm_config?.model ?? null;
     let pendingNormalizationInterruptedToolCallIds =
       setup.pendingNormalizationInterruptedToolCallIds;
     const initial = await startTurnInput({

@@ -38,7 +38,10 @@ import {
   type ContextPendingWire,
 } from "@/types/context-pending-protocol";
 import {
+  CONTEXT_PENDING_CONVERSATION_LOOKUP_LIMIT,
+  CONTEXT_PENDING_CONVERSATION_UNVERIFIED_TEXT,
   CONTEXT_PENDING_LOCAL_BACKEND_REQUIRED_TEXT,
+  CONTEXT_PENDING_SCOPE_NOT_FOUND_TEXT,
   contextPendingNotFoundText,
   handleContextPendingProtocolCommand,
   toContextPendingWire,
@@ -417,6 +420,23 @@ describe("the existence gate", () => {
     expect(reads).toEqual(["default"]);
     expect(typeof reportOf(response).has_snapshot).toBe("boolean");
   }, 120000);
+
+  test("the default id with an agent the store does not hold is refused", async () => {
+    const before = await conversationDirectoryCount(f.storageDir);
+    const response = await sendCommand({
+      type: "context_pending",
+      request_id: "pending-default-ghost",
+      conversation_id: "default",
+      agent_id: "agent-that-does-not-exist",
+    });
+
+    // A stable `not_found` fact, not the store's free-form wording — and the
+    // read never reaches a creating retrieve (the directory count proves it).
+    expect(response.success).toBe(false);
+    expect(response.report).toBeNull();
+    expect(response.error).toBe(CONTEXT_PENDING_SCOPE_NOT_FOUND_TEXT);
+    expect(await conversationDirectoryCount(f.storageDir)).toBe(before);
+  }, 120000);
 });
 
 describe("the failure shapes", () => {
@@ -470,6 +490,130 @@ describe("the failure shapes", () => {
     expect(response.success).toBe(false);
     expect(response.report).toBeNull();
     expect(response.error).toBe(CONTEXT_PENDING_LOCAL_BACKEND_REQUIRED_TEXT);
+  });
+
+  test("the gate's page is large enough that a real store resolves in one scan", async () => {
+    const target = "local-conv-1";
+    const rows = [
+      ...Array.from({ length: 29 }, (_, index) => ({
+        id: `local-conv-${index + 2}`,
+      })),
+      { id: target },
+    ];
+    let read = false;
+    __testSetBackend({
+      // Newest-first the way the local list answers, honoring the page limit.
+      listConversations: async (body: { limit?: number }) =>
+        rows.slice(0, body.limit ?? 20),
+      getContextPending: async () => {
+        read = true;
+        return baseReport();
+      },
+    } as never);
+
+    const response = await sendCommand({
+      type: "context_pending",
+      request_id: "pending-dense-page",
+      conversation_id: target,
+      agent_id: "agent-1",
+    });
+
+    // A 20-row page would push this existing id behind the page and call it
+    // not_found; the gate's page must include it.
+    expect(response.success).toBe(true);
+    expect(read).toBe(true);
+  });
+
+  test("a conversation owned by another agent is refused, not mixed", async () => {
+    __testSetBackend({
+      listConversations: async () => [
+        { id: "local-conv-9", agent_id: "owner-agent" },
+      ],
+      getContextPending: async () => {
+        throw new Error("another agent's memory must not be read");
+      },
+    } as never);
+
+    const response = await sendCommand({
+      type: "context_pending",
+      request_id: "pending-foreign-owner",
+      conversation_id: "local-conv-9",
+      agent_id: "other-agent",
+    });
+
+    // The report pairs the conversation's snapshot with the named agent's
+    // memory repository; two different owners would mix two agents' state.
+    expect(response.success).toBe(false);
+    expect(response.report).toBeNull();
+    expect(response.error).toBe(CONTEXT_PENDING_SCOPE_NOT_FOUND_TEXT);
+  });
+
+  test("an ownerless (agent-free) row is still readable", async () => {
+    let read = false;
+    __testSetBackend({
+      listConversations: async () => [{ id: "local-conv-9", agent_id: null }],
+      getContextPending: async () => {
+        read = true;
+        return baseReport();
+      },
+    } as never);
+
+    const response = await sendCommand({
+      type: "context_pending",
+      request_id: "pending-agent-free",
+      conversation_id: "local-conv-9",
+      agent_id: "execution-agent",
+    });
+
+    expect(response.success).toBe(true);
+    expect(read).toBe(true);
+  });
+
+  test("a full lookup page without the exact id is unverified, not missing", async () => {
+    __testSetBackend({
+      listConversations: async () =>
+        Array.from(
+          { length: CONTEXT_PENDING_CONVERSATION_LOOKUP_LIMIT },
+          (_, index) => ({ id: `filler-${index}` }),
+        ),
+      getContextPending: async () => {
+        throw new Error("the gate must not read an unverified conversation");
+      },
+    } as never);
+
+    const response = await sendCommand({
+      type: "context_pending",
+      request_id: "pending-full-page",
+      conversation_id: "local-conv-1",
+      agent_id: "agent-1",
+    });
+
+    expect(response.success).toBe(false);
+    expect(response.report).toBeNull();
+    expect(response.error).toBe(CONTEXT_PENDING_CONVERSATION_UNVERIFIED_TEXT);
+    expect(response.error).not.toBe(contextPendingNotFoundText("local-conv-1"));
+  });
+
+  test("a failed existence listing is unverified, not missing", async () => {
+    __testSetBackend({
+      listConversations: async () => {
+        throw new Error("backend offline");
+      },
+      getContextPending: async () => {
+        throw new Error("the gate must not read");
+      },
+    } as never);
+
+    const response = await sendCommand({
+      type: "context_pending",
+      request_id: "pending-listing-failed",
+      conversation_id: "local-conv-1",
+      agent_id: "agent-1",
+    });
+
+    expect(response.success).toBe(false);
+    expect(response.report).toBeNull();
+    expect(response.error).toBe(CONTEXT_PENDING_CONVERSATION_UNVERIFIED_TEXT);
   });
 });
 
@@ -533,6 +677,33 @@ describe("the guard and the projection", () => {
     expect(diff).toContain("\u8bed");
     // No replacement character: the cut never split a 3-byte sequence.
     expect(diff).not.toContain("\ufffd");
+  });
+
+  test("a surrogate pair straddling the cap is never split", () => {
+    // 2 ASCII bytes + 10 four-byte emoji. A cap of 42 bytes minus the marker
+    // lands mid-pair if the cut counts UTF-16 units instead of UTF-8 bytes.
+    const source = `xy${"😀".repeat(10)}`;
+    const wire = toContextPendingWire(
+      baseReport({
+        memory: {
+          unappliedCommits: [],
+          diffStat: "1 file changed",
+          fullDiff: source,
+          reachable: true,
+        },
+      }),
+      42,
+    );
+    const diff = wire.memory.full_diff ?? "";
+
+    expect(wire.memory.full_diff_bytes).toBe(Buffer.byteLength(source, "utf8"));
+    expect(wire.memory.full_diff_truncated).toBe(true);
+    expect(Buffer.byteLength(diff, "utf8")).toBeLessThanOrEqual(42);
+    // A split pair would surface as U+FFFD; the prefix must be real text.
+    expect(diff).not.toContain("\uFFFD");
+    const body = diff.slice(0, -CONTEXT_PENDING_TRUNCATION_MARKER.length);
+    expect(body).toBe("xy😀😀😀😀");
+    expect(source.startsWith(body)).toBe(true);
   });
 
   test("an under-cap diff is emitted verbatim with no truncation fields", () => {

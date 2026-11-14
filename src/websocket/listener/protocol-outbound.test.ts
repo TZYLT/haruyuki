@@ -1,11 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import WebSocket from "ws";
 import { clearAllSubagents, registerSubagent } from "@/agent/subagent-state";
+import { sessionPermissions } from "@/permissions/session";
 import type { DequeuedBatch } from "@/queue/queue-runtime";
 import {
   backgroundProcesses,
   backgroundTasks,
 } from "@/tools/impl/process_manager";
+import type { PermissionRuleWire } from "@/types/permission-rules-protocol";
 import type {
   DeviceStatusUpdateMessage,
   StreamDeltaMessage,
@@ -24,7 +29,9 @@ import {
   emitListenerModNotification,
 } from "@/websocket/listener/mod-adapter";
 import { OUTBOUND_QUEUE_LIMITS } from "@/websocket/listener/outbound-wire";
+import { resetPermissionRulesProjectionCache } from "@/websocket/listener/permission-rules-status";
 import {
+  buildDeviceStatus,
   buildSubagentSnapshot,
   emitDequeuedUserMessage,
   emitDeviceStatusUpdateIfChanged,
@@ -708,5 +715,52 @@ describe("emitDeviceStatusUpdateIfChanged", () => {
 
     expect(socket.sentPayloads).toHaveLength(2);
     expect(otherSocket.sentPayloads).toHaveLength(1);
+  });
+});
+
+describe("buildDeviceStatus permission rules (P-04)", () => {
+  test("a session rule rides both status paths and an empty projection omits the key", () => {
+    const previousHome = process.env.HARUYUKI_HOME;
+    const tempHome = mkdtempSync(join(tmpdir(), "outbound-perm-home-"));
+    const tempProject = mkdtempSync(join(tmpdir(), "outbound-perm-project-"));
+    // Redirect the user-level settings file and give the listener a working
+    // directory with no project settings, so "no rules" is a real answer
+    // instead of whatever the operator's real settings happen to contain.
+    process.env.HARUYUKI_HOME = tempHome;
+    sessionPermissions.clear();
+    resetPermissionRulesProjectionCache();
+    try {
+      const listener = createListenerRuntime();
+      listener.bootWorkingDirectory = tempProject;
+
+      // No rules at all: the optional field stays off the wire rather than
+      // turning into `[]`, which old clients would read as a real empty list.
+      expect("permission_rules" in buildDeviceStatus(listener)).toBe(false);
+
+      sessionPermissions.addRule("Read(outbound/**)", "allow");
+      const expectedRule = {
+        rule: "Read(outbound/**)",
+        type: "allow",
+        scope: "session",
+      } satisfies PermissionRuleWire;
+      // Conversation-scoped return.
+      expect(buildDeviceStatus(listener).permission_rules).toContainEqual(
+        expectedRule,
+      );
+      // No listener runtime: the fallback return computes the projection too.
+      expect(buildDeviceStatus(null).permission_rules).toContainEqual(
+        expectedRule,
+      );
+    } finally {
+      sessionPermissions.clear();
+      resetPermissionRulesProjectionCache();
+      if (previousHome === undefined) {
+        delete process.env.HARUYUKI_HOME;
+      } else {
+        process.env.HARUYUKI_HOME = previousHome;
+      }
+      rmSync(tempHome, { recursive: true, force: true });
+      rmSync(tempProject, { recursive: true, force: true });
+    }
   });
 });

@@ -216,12 +216,43 @@ describe("topic_list", () => {
     expect(conversationDirectoryCount(storageDir)).toBe(before);
   });
 
+  test("the implicit default conversation is refused without a proven agent", async () => {
+    const { backend, storageDir, agentId } = await localFixture();
+    await sendOneTurn(backend, agentId, "default", "the real agent's context");
+    const directoriesBefore = conversationDirectoryCount(storageDir);
+    const { send, sent } = collector();
+
+    // `default` is keyed per agent; `listTopics` creates the key it is handed.
+    await respondTopicList(topicListCommand("default"), backend, send);
+    expect(sent.at(-1)).toMatchObject({
+      success: false,
+      markers: [],
+      error: TOPIC_CONVERSATION_UNVERIFIED_TEXT,
+    });
+
+    // An agent id naming no agent is a definitive `not_found`, not a lookup
+    // that may fall through to `listTopics`.
+    await respondTopicList(
+      topicListCommand("default", "agent-that-does-not-exist"),
+      backend,
+      send,
+    );
+    expect(sent.at(-1)).toMatchObject({
+      success: false,
+      markers: [],
+      error: TOPIC_CONVERSATION_NOT_FOUND_TEXT,
+    });
+
+    expect(conversationDirectoryCount(storageDir)).toBe(directoriesBefore);
+  });
+
   test("a hidden conversation is readable", async () => {
-    const { backend, agentId } = await localFixture();
+    const { backend, storageDir, agentId } = await localFixture();
     const hidden = await backend.createConversation({
       agent_id: agentId,
       hidden: true,
     } as never);
+    const directoriesBefore = conversationDirectoryCount(storageDir);
     const { send, sent } = collector();
 
     await respondTopicList(topicListCommand(hidden.id), backend, send);
@@ -231,6 +262,8 @@ describe("topic_list", () => {
       conversation_id: hidden.id,
       markers: [],
     });
+    // Reading a hidden conversation is allowed; creating a directory is not.
+    expect(conversationDirectoryCount(storageDir)).toBe(directoriesBefore);
   });
 
   test("a non-local backend answers not_supported", async () => {
@@ -299,7 +332,7 @@ describe("resolveTopicConversationAccess", () => {
         listConversations: async () => {
           throw new Error("backend offline");
         },
-      } as unknown as Pick<Backend, "listConversations">,
+      } as unknown as Pick<Backend, "listConversations" | "retrieveAgent">,
       "local-conv-1",
     );
     expect(access.status).toBe("unavailable");
@@ -323,16 +356,29 @@ describe("resolveTopicConversationAccess", () => {
       status: "found",
       hidden: false,
       agentId,
+      agentIdSource: "owner",
     });
     expect(await resolveTopicConversationAccess(backend, hidden.id)).toEqual({
       status: "found",
       hidden: true,
       agentId,
+      agentIdSource: "owner",
     });
-    // `default` is never listed, so it is answered without a query.
+    // `default` is never listed, so the agent is the proof that it exists.
     expect(
-      await resolveTopicConversationAccess(backend, "default", "a"),
-    ).toEqual({ status: "found", hidden: false, agentId: "a" });
+      await resolveTopicConversationAccess(backend, "default", agentId),
+    ).toEqual({
+      status: "found",
+      hidden: false,
+      agentId,
+      agentIdSource: "command",
+    });
+    expect(
+      await resolveTopicConversationAccess(backend, "default", "agent-absent"),
+    ).toEqual({ status: "missing" });
+    expect(
+      (await resolveTopicConversationAccess(backend, "default")).status,
+    ).toBe("unavailable");
   });
 });
 
@@ -716,6 +762,31 @@ describe("topic_mark", () => {
         transcriptPath(storageDir, "local-conv-missing", agentId),
       ),
     ).toBeNull();
+  });
+
+  test("the implicit default conversation with an unproven agent writes nothing", async () => {
+    const { backend, storageDir } = await localFixture();
+    const directoriesBefore = conversationDirectoryCount(storageDir);
+    const { send, sent } = collector();
+    // `markTopic` creates `default:<agent>` before the empty-context gate, so
+    // the gate must stop an unproven agent first.
+    const ghostTranscript = transcriptPath(
+      storageDir,
+      "default",
+      "ghost-agent",
+    );
+    await respondTopicMark(
+      topicMarkCommand("default", "Ghost", { agentId: "ghost-agent" }),
+      backend,
+      send,
+    );
+    expect(sent.at(-1)).toMatchObject({
+      success: false,
+      marker_id: null,
+      error: TOPIC_CONVERSATION_NOT_FOUND_TEXT,
+    });
+    expect(conversationDirectoryCount(storageDir)).toBe(directoriesBefore);
+    expect(transcriptBytes(ghostTranscript)).toBeNull();
   });
 
   test("a verified conversation with an empty context is refused", async () => {

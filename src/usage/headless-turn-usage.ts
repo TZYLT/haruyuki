@@ -29,7 +29,7 @@
 import { readAutomatedUsageTag } from "@/usage/automated";
 import { appendUsageRecord, buildUsageRecord } from "@/usage/ledger";
 import { peekScheduledRunContext } from "@/usage/scheduled-run-context";
-import { debugWarn } from "@/utils/debug";
+import { debugLog, debugWarn } from "@/utils/debug";
 
 /**
  * What a headless turn spent, in the shape `createBuffers().usage` already has.
@@ -87,7 +87,7 @@ export async function recordHeadlessTurnUsage(
   if (peekScheduledRunContext(input.conversationId)) return false;
   const usage = input.buffers.usage;
   try {
-    return await appendUsageRecord(
+    const written = await appendUsageRecord(
       buildUsageRecord({
         agentId: input.agentId.trim() || "unknown",
         model: input.model?.trim() || "unknown",
@@ -112,6 +112,15 @@ export async function recordHeadlessTurnUsage(
           : {}),
       }),
     );
+    // A dropped row (lock timeout, unwritable file) is an allowed outcome, but
+    // silence is what made missing spend invisible before: name the lost turn.
+    if (!written) {
+      debugLog(
+        "usage",
+        `dropped headless usage row: session=${input.conversationId}`,
+      );
+    }
+    return written;
   } catch (error) {
     debugWarn(
       "usage",

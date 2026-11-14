@@ -448,14 +448,39 @@ describe("listener protocol ergonomics", () => {
   });
 
   test("a partial M1 command is still rejected rather than parsed", () => {
-    // context_pending requires agent_id (the report comes from that agent's
-    // memory repo); a frame without it must fall through to null, not narrow.
-    const partial = {
-      type: "context_pending",
-      request_id: "request-1",
-      conversation_id: "conv-1",
-    };
+    // Each guard checks the fields its handler dereferences, so a frame that is
+    // missing one must fall through to null instead of narrowing. The OR chain
+    // is the only place that can regress silently: a wrong chain drops the whole
+    // command to null, and the handler-level tests would still be green.
+    const partials = [
+      // context_pending requires agent_id (the report comes from that agent's
+      // memory repo).
+      {
+        type: "context_pending",
+        request_id: "request-1",
+        conversation_id: "conv-1",
+      },
+      // topic_list requires the conversation id it reads.
+      { type: "topic_list", request_id: "request-2" },
+      // topic_mark requires a title, and its summary must be a string when sent.
+      {
+        type: "topic_mark",
+        request_id: "request-3",
+        conversation_id: "conv-1",
+      },
+      {
+        type: "topic_mark",
+        request_id: "request-4",
+        conversation_id: "conv-1",
+        title: "Release train",
+        summary: 7,
+      },
+    ];
 
-    expect(parseServerMessage(Buffer.from(JSON.stringify(partial)))).toBeNull();
+    for (const partial of partials) {
+      expect(
+        parseServerMessage(Buffer.from(JSON.stringify(partial))),
+      ).toBeNull();
+    }
   });
 });
