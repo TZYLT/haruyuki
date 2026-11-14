@@ -118,6 +118,7 @@ test("conversation preferences preserve serialized tools across idle, automatic 
           socket,
           agentId,
           conversationId,
+          ledgerUsage: () => {},
         });
       }
     }

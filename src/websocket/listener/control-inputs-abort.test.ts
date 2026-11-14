@@ -141,6 +141,7 @@ async function exerciseCancellation(withAgentOwner: boolean): Promise<void> {
       socket,
       agentId: agent?.id ?? null,
       conversationId: conversation.id,
+      ledgerUsage: () => {},
     });
     expect(runtime.turnLifecycle.kind).toBe("cancelling");
 

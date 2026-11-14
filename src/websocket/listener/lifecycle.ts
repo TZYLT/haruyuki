@@ -47,6 +47,8 @@ import {
 } from "./external-tools";
 import { createFileCommandSession } from "./file-commands";
 import { startConnectionHeartbeat } from "./heartbeat";
+import { enqueueInboundUserMessageWithReason } from "./inbound-queue";
+import { replayInputDispositions } from "./input-disposition";
 import { createListenerMessageHandler } from "./message-router";
 import {
   disposeListenerModAdapter,
@@ -638,6 +640,41 @@ export async function startLocalChannelListenerWithHandle(
         startProcessServices: opts.startProcessServices ?? true,
       },
     );
+
+    // `docs/51-6` §3.3: the transport is up and the pump is available, so input
+    // acknowledged by a previous process can be replayed onto the ordinary
+    // queue path. A replay failure is reported and swallowed: losing the retry
+    // is bad, but refusing to start the listener is worse.
+    if (runtime === getActiveRuntime() && !runtime.intentionallyClosed) {
+      try {
+        const replayed = await replayInputDispositions(runtime, {
+          getConversationRuntime: (agentId, conversationId) =>
+            getOrCreateScopedRuntime(runtime, agentId, conversationId),
+          enqueue: enqueueInboundUserMessageWithReason,
+          scheduleQueuePump: (conversationRuntime) =>
+            scheduleQueuePump(
+              conversationRuntime,
+              transport,
+              connectionOptions,
+              processQueuedTurn,
+            ),
+          trackListenerError,
+        });
+        if (!replayed.ok) {
+          trackListenerError(
+            "listener_input_disposition_replay_failed",
+            new Error(replayed.reason),
+            "listener_input_disposition_replay",
+          );
+        }
+      } catch (error) {
+        trackListenerError(
+          "listener_input_disposition_replay_failed",
+          error,
+          "listener_input_disposition_replay",
+        );
+      }
+    }
     return {
       runtime,
       transport,

@@ -3,7 +3,7 @@ import type { ApprovalRequest } from "@/cli/helpers/stream";
 import type { StopReasonType } from "@/types/protocol_v2";
 import { populateInterruptQueue } from "./interrupts";
 import type { ListenerTransport } from "./transport";
-import type { finishListenerTurn } from "./turn-terminal";
+import type { FinishTurnOptions } from "./turn-usage-record";
 import type { ConversationRuntime } from "./types";
 
 /**
@@ -47,7 +47,7 @@ export function finishTurnIfMaxTurnsReached(params: {
   runId: string | null | undefined;
   agentId: string | null;
   conversationId: string;
-  finishTurn: (options: Parameters<typeof finishListenerTurn>[2]) => unknown;
+  finishTurn: (options: FinishTurnOptions) => unknown;
 }): boolean {
   const { runtime, buffers, stopReason, agentId, conversationId } = params;
   const maxTurns = runtime.executionSettings?.max_turns;

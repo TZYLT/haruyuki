@@ -464,6 +464,126 @@ export interface PendingApprovalInfo {
 export const STALE_APPROVAL_RECOVERY_DENIAL_REASON =
   "The agent harness automatically closed this stale pending tool call to recover from a client/server state desync: the server was still waiting on a result for it, but the harness had no matching tool execution in flight and no result was ever recorded. It was not denied by the user or a permissions policy. Re-issue the tool call if you still need it.";
 
+/**
+ * Recovery denial for a call that started but whose result was never recorded
+ * (`docs/51-6` §4.4). Wording follows upstream #5105: a started call may
+ * already have had its effect, so the model must not simply re-run it.
+ */
+export const STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON =
+  "The agent harness closed this pending tool call while recovering from an interrupted turn. The call had started, but its result was not recorded, so it may or may not have run. Check whether its effect already happened before running it again.";
+
+/** Terminal outcomes recorded in `pending-tool-calls.jsonl` (§4.2). */
+export type PendingToolCallOutcome = "ok" | "error" | "denied" | "cancelled";
+
+/** The three recovery buckets of `docs/51-6` §4.4. */
+export type PendingToolCallRecoveryStatus =
+  | "completed"
+  | "started"
+  | "unstarted";
+
+/**
+ * How the recovery policy reads recorded evidence. The listener owns the file
+ * and the tolerant read; keeping this a lookup keeps the policy pure and free of
+ * a filesystem dependency (and of an upward `agent/ -> websocket/` import).
+ */
+export interface PendingToolCallEvidenceLookup {
+  status(toolCallId: string): PendingToolCallRecoveryStatus;
+  outcome(toolCallId: string): PendingToolCallOutcome | null;
+}
+
+/**
+ * The result a `completed` call replays instead of re-running. The evidence
+ * ledger deliberately records only the outcome (`docs/51-6` §6/§8), not the
+ * tool's output, so this is a marker that carries the recorded status and tells
+ * the model the call already happened.
+ */
+export interface PendingToolCallPrecomputedResult {
+  toolReturn: string;
+  status: "success" | "error";
+}
+
+export type PendingToolCallRecoveryDecision =
+  | {
+      type: "approve";
+      approval: PendingApprovalInfo;
+      reason?: string;
+      precomputedResult?: PendingToolCallPrecomputedResult;
+    }
+  | { type: "deny"; approval: PendingApprovalInfo; reason: string };
+
+const COMPLETED_TOOL_CALL_RECOVERY_NOTE: Record<
+  PendingToolCallOutcome,
+  PendingToolCallPrecomputedResult
+> = {
+  ok: {
+    status: "success",
+    toolReturn:
+      "The harness restarted after this tool call completed; its output was not recorded. The call is not run again.",
+  },
+  error: {
+    status: "error",
+    toolReturn:
+      "The harness restarted after this tool call failed; its error output was not recorded. The call is not run again.",
+  },
+  denied: {
+    status: "error",
+    toolReturn:
+      "This tool call was denied before the harness restarted. It was not executed.",
+  },
+  cancelled: {
+    status: "error",
+    toolReturn:
+      "This tool call was cancelled before the harness restarted. It was not executed.",
+  },
+};
+
+/**
+ * Apply the §4.4 split to the server's pending approvals.
+ *
+ * - `started` (start, no result): deny with
+ *   {@link STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON} — it may already have run.
+ * - `completed` (start + result): approve, but replay the recorded outcome as a
+ *   precomputed result so no tool runs. `ApprovalDecision.precomputedResult` is
+ *   the existing injection path (`approval-execution.ts`); `ApprovalCreate`
+ *   itself has no field for a result *body* and the ledger stores no body, so
+ *   this is the only shape that keeps "approve" from executing.
+ * - `unstarted`: nothing ran, so the normal approval path decides.
+ *
+ * This sits beside `rebuildInputWithFreshDenials` rather than inside it: that
+ * helper serves TUI and headless resync callers with no listener evidence and
+ * exactly one denial reason, and widening it would change their behavior.
+ */
+export function buildPendingToolCallRecoveryDecisions(
+  approvals: PendingApprovalInfo[],
+  evidence: PendingToolCallEvidenceLookup,
+): PendingToolCallRecoveryDecision[] {
+  return approvals.map((approval) => {
+    const status = evidence.status(approval.toolCallId);
+    if (status === "started") {
+      return {
+        type: "deny" as const,
+        approval,
+        reason: STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
+      };
+    }
+    if (status === "completed") {
+      const outcome = evidence.outcome(approval.toolCallId);
+      return {
+        type: "approve" as const,
+        approval,
+        precomputedResult: outcome
+          ? COMPLETED_TOOL_CALL_RECOVERY_NOTE[outcome]
+          : {
+              status: "error" as const,
+              toolReturn:
+                "The harness restarted after this tool call finished; its recorded outcome is unknown. The call is not run again.",
+            },
+      };
+    }
+    return { type: "approve" as const, approval };
+  });
+}
+
 export function buildFreshDenialApprovals(
   serverApprovals: PendingApprovalInfo[],
   denialReason: string,

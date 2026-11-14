@@ -8,7 +8,11 @@ import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { createRuntime } from "./lifecycle";
 import type { ListenerTransport } from "./transport";
 import { finishListenerTurn } from "./turn-terminal";
-import type { ListenerTurnLedgerPayload } from "./turn-usage-record";
+import {
+  buildListenerTurnLedgerPayload,
+  createListenerTurnLedgerSink,
+  type ListenerTurnLedgerPayload,
+} from "./turn-usage-record";
 
 const tempRoots: string[] = [];
 const originalHome = process.env.HARUYUKI_HOME;
@@ -45,7 +49,7 @@ function ledgerPayloadOf(): ListenerTurnLedgerPayload {
     },
     usageSteps: 1,
   });
-  return {
+  return buildListenerTurnLedgerPayload({
     agentId: "agent-1",
     conversationId: "conv-1",
     model: "m",
@@ -53,7 +57,12 @@ function ledgerPayloadOf(): ListenerTurnLedgerPayload {
     wallMs: 2_000,
     stats,
     usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 },
-  };
+  });
+}
+
+/** The write `finishListenerTurn` fires; the row itself is written off-thread. */
+function ledgerSinkOf(): () => void {
+  return createListenerTurnLedgerSink(ledgerPayloadOf());
 }
 
 /** The write is fire-and-forget, so the assertion waits for it to land. */
@@ -92,7 +101,7 @@ describe("finishListenerTurn usage ledger", () => {
       runId: "run-1",
       agentId: "agent-1",
       conversationId: "conv-1",
-      ledgerUsage: ledgerPayloadOf(),
+      ledgerUsage: ledgerSinkOf(),
     };
 
     expect(finishListenerTurn(runtime, lease, options).finished).toBe(true);
@@ -127,7 +136,7 @@ describe("finishListenerTurn usage ledger", () => {
         stopReason: "cancelled",
         agentId: "agent-1",
         conversationId: "conv-1",
-        ledgerUsage: ledgerPayloadOf(),
+        ledgerUsage: ledgerSinkOf(),
       }).finished,
     ).toBe(false);
 
@@ -151,6 +160,9 @@ describe("finishListenerTurn usage ledger", () => {
       agentId: "agent-1",
       conversationId: "conv-1",
       // No `usage`: the caller kept the runtime's execution-settings gate.
+      // The sink is a no-op here: this case is about the wire payload, and the
+      // file-level assertions in `recovery-ledger.test.ts` run under a temp home.
+      ledgerUsage: () => {},
     });
 
     const finished = sent

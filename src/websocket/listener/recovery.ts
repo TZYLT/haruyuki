@@ -63,6 +63,10 @@ import { createTurnInputState } from "./turn-input-state";
 import type { TurnLease } from "./turn-lifecycle";
 import { setTurnLoopStatus } from "./turn-status";
 import { finishListenerTurn } from "./turn-terminal";
+import type {
+  ListenerTurnLedgerFactory,
+  ListenerTurnUsageRecorder,
+} from "./turn-usage-record";
 import type { ConversationRuntime, IncomingMessage } from "./types";
 
 export function isApprovalToolCallDesyncError(detail: unknown): boolean {
@@ -171,13 +175,22 @@ export async function drainRecoveryStreamWithEmission(
     conversationId: string;
     turnLease: TurnLease;
     turnCorrelation?: TurnCorrelation;
+    /**
+     * Where this round's spend lands.
+     *
+     * The drain accumulates into buffers of its own, so without this the recovery
+     * stream's tokens and steps would be dropped on the floor while the turn's
+     * ledger row still claimed the turn was complete.
+     */
+    recordUsage?: ListenerTurnUsageRecorder;
   },
 ): Promise<Awaited<ReturnType<typeof drainStreamWithResume>>> {
   let recoveryRunIdSent = false;
+  const buffers = createBuffers(params.agentId || "");
 
-  return drainStreamWithResume(
+  const result = await drainStreamWithResume(
     recoveryStream,
-    createBuffers(params.agentId || ""),
+    buffers,
     () => {},
     params.turnLease.signal,
     undefined,
@@ -241,6 +254,10 @@ export async function drainRecoveryStreamWithEmission(
     undefined,
     LISTENER_STREAM_RESUME_POLICY,
   );
+  // Hand the round's spend back before the caller decides what its stop means:
+  // both a terminal drain and a recovered continuation bill the same turn.
+  params.recordUsage?.(buffers, result);
+  return result;
 }
 
 export function finalizeHandledRecoveryTurn(
@@ -252,6 +269,12 @@ export function finalizeHandledRecoveryTurn(
     agentId?: string | null;
     conversationId: string;
     turnId: string;
+    /**
+     * The turn's ledger write, built for the stop reason this recovery drain
+     * resolved. Recovery owns the stop reason, so the caller hands a factory
+     * rather than a fixed payload.
+     */
+    ledgerUsage: ListenerTurnLedgerFactory;
   },
 ): ReturnType<typeof finishListenerTurn> {
   if (params.drainResult.stopReason === "end_turn") {
@@ -261,6 +284,7 @@ export function finalizeHandledRecoveryTurn(
       agentId: params.agentId,
       conversationId: params.conversationId,
       turnId: params.turnId,
+      ledgerUsage: params.ledgerUsage("end_turn"),
     });
   }
 
@@ -272,6 +296,7 @@ export function finalizeHandledRecoveryTurn(
       agentId: params.agentId ?? undefined,
       conversationId: params.conversationId,
       turnId: params.turnId,
+      ledgerUsage: params.ledgerUsage("cancelled"),
     });
   }
 
@@ -290,6 +315,7 @@ export function finalizeHandledRecoveryTurn(
     conversationId: params.conversationId,
     turnId: params.turnId,
     error: getTranscriptLoopErrorMessage(noticeParams),
+    ledgerUsage: params.ledgerUsage(terminalStopReason),
   });
   if (!transition.finished) {
     return transition;
@@ -706,6 +732,11 @@ async function executeRecoveredApprovalContinuation(params: {
               message: error instanceof Error ? error.message : String(error),
             })
           : undefined,
+      // This lease drains no stream of its own: `processTurn` runs the turn that
+      // owns the spend, and that owner's finalizer writes its row. This branch
+      // only exists for an owner that exited without one, so there is nothing
+      // left to bill without double-writing the same turn.
+      ledgerUsage: () => {},
     });
     throw error;
   }

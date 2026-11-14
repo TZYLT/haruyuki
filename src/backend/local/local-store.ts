@@ -115,13 +115,11 @@ import {
   localMessagesHaveSameSnapshot,
   localTranscriptRowsResult,
   localTranscriptSessionEntries,
-  localTranscriptTailMessages,
   messagesMissingFrom,
   normalizeLocalMessageForPi,
   overlayResidentLocalMessageSuffix,
   overlayResidentLocalMessageTail,
   readJsonFile,
-  readJsonlFileSuffix,
   readLocalTranscriptTailWindow,
   repairSyntheticConversationTimestamps,
   repairSyntheticLocalMessageTimestamps,
@@ -136,7 +134,10 @@ import {
   validateUnreadTranscriptHead,
   writeLocalTranscriptManifest,
 } from "./local-transcript";
-import { readJsonlFile } from "./local-transcript-read";
+import {
+  pageLocalTranscriptTail,
+  readLocalTranscriptRowsForHistory,
+} from "./local-transcript-history";
 import type {
   LocalAgentRecord,
   StoredConversation,
@@ -1927,42 +1928,39 @@ export class LocalStore {
     if (!metadata || metadata.requiresFullTimestampRepair) return undefined;
 
     const before = getCursor(body, "before");
-    let maxBytes = 64 * 1024;
-    for (;;) {
-      const tail = readJsonlFileSuffix<unknown>(
-        metadata.messagesPath,
-        maxBytes,
-      );
-      const conversation = this.conversations.get(key);
-      const { transcript, messages: normalizedMessages } =
-        localTranscriptTailMessages(
-          tail.items,
-          metadata.messageFormat,
-          mode === "raw" ? [] : (conversation?.in_context_message_ids ?? []),
-          this.storageDir ?? "",
-          metadata.conversationDir,
+    return pageLocalTranscriptTail(
+      {
+        messagesPath: metadata.messagesPath,
+        messageFormat: metadata.messageFormat,
+        activeMessageIds:
+          mode === "raw"
+            ? []
+            : (this.conversations.get(key)?.in_context_message_ids ?? []),
+        storageDir: this.storageDir ?? "",
+        conversationDir: metadata.conversationDir,
+      },
+      ({ transcript, messages: normalizedMessages, reachedStart }) => {
+        const persistedIds =
+          this.sessionEntryIdByMessageIdByConversationKey.get(key);
+        const projected = this.projectLocalMessages(
+          overlayResidentLocalMessageSuffix(
+            normalizedMessages,
+            this.localMessagesByConversationKey.get(key) ?? [],
+            (messageId) => persistedIds?.has(messageId) === true,
+          ),
+          agentId,
+          conversationId,
+          { sourceStartIndex: transcript.sourceStartIndex, updateIndex: false },
         );
-      const persistedIds =
-        this.sessionEntryIdByMessageIdByConversationKey.get(key);
-      const projected = this.projectLocalMessages(
-        overlayResidentLocalMessageSuffix(
-          normalizedMessages,
-          this.localMessagesByConversationKey.get(key) ?? [],
-          (messageId) => persistedIds?.has(messageId) === true,
-        ),
-        agentId,
-        conversationId,
-        { sourceStartIndex: transcript.sourceStartIndex, updateIndex: false },
-      );
-      const cursorFound =
-        !before || projected.some((message) => message.id === before);
-      const items = this.applyListOptions(projected, body);
-      if (cursorFound && (items.length >= limit || tail.reachedStart)) {
-        return items;
-      }
-      if (tail.reachedStart) return items;
-      maxBytes *= 2;
-    }
+        const cursorFound =
+          !before || projected.some((message) => message.id === before);
+        const items = this.applyListOptions(projected, body);
+        // A full page, or the file start: the window has answered what it can.
+        return reachedStart || (cursorFound && items.length >= limit)
+          ? { done: true, value: items }
+          : { done: false };
+      },
+    );
   }
 
   private projectedMessagesForConversation(
@@ -2083,34 +2081,27 @@ export class LocalStore {
     const metadata = this.validateTranscriptMetadata(key);
     if (!metadata || metadata.requiresFullTimestampRepair) return false;
 
-    let maxBytes = 64 * 1024;
-    for (;;) {
-      const tail = readJsonlFileSuffix<unknown>(
-        metadata.messagesPath,
-        maxBytes,
-      );
-      const { transcript, messages: normalizedMessages } =
-        localTranscriptTailMessages(
-          tail.items,
-          metadata.messageFormat,
-          conversation.in_context_message_ids,
-          this.storageDir ?? "",
-          metadata.conversationDir,
-        );
-      if (
-        this.indexMatchingMessageInList(
-          normalizedMessages,
-          conversation.agent_id,
-          conversation.id,
-          messageId,
-          transcript.sourceStartIndex,
-        )
-      ) {
-        return true;
-      }
-      if (tail.reachedStart) return false;
-      maxBytes *= 2;
-    }
+    return (
+      pageLocalTranscriptTail(
+        {
+          messagesPath: metadata.messagesPath,
+          messageFormat: metadata.messageFormat,
+          activeMessageIds: conversation.in_context_message_ids,
+          storageDir: this.storageDir ?? "",
+          conversationDir: metadata.conversationDir,
+        },
+        ({ transcript, messages: normalizedMessages }) =>
+          this.indexMatchingMessageInList(
+            normalizedMessages,
+            conversation.agent_id,
+            conversation.id,
+            messageId,
+            transcript.sourceStartIndex,
+          )
+            ? { done: true, value: true }
+            : { done: false },
+      ) ?? false
+    );
   }
 
   /**
@@ -2183,12 +2174,12 @@ export class LocalStore {
     const metadata = this.validateTranscriptMetadata(key);
     if (!metadata) return undefined;
 
-    const rawRows = readJsonlFile<unknown>(metadata.messagesPath);
     const conversation = this.conversations.get(key);
+    const inContextIds = conversation?.in_context_message_ids ?? [];
     const transcript = localTranscriptRowsResult(
-      rawRows,
+      readLocalTranscriptRowsForHistory(metadata.messagesPath, inContextIds),
       metadata.messageFormat,
-      conversation?.in_context_message_ids ?? [],
+      inContextIds,
     );
     assertNoLegacyUiMessageRows(
       transcript.messages,

@@ -105,6 +105,7 @@ test("turn setup recalls against the inbound user's own words", async () => {
           socket,
           agentId: fixture.agentId,
           conversationId: fixture.currentConversationId,
+          ledgerUsage: () => {},
         });
       }
     }

@@ -105,6 +105,7 @@ test("turn setup delivers the interrupt recovery notice once, only to the interr
         socket,
         agentId: scopeAgentId,
         conversationId: scopeConversationId,
+        ledgerUsage: () => {},
       });
     }
   }
@@ -133,6 +134,7 @@ test("turn setup delivers the interrupt recovery notice once, only to the interr
       socket,
       agentId,
       conversationId,
+      ledgerUsage: () => {},
     });
     // Backend cancellation is intentionally fire-and-forget; let its fence settle.
     await Bun.sleep(0);

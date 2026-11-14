@@ -1,7 +1,7 @@
 import type { MessageCompactParams } from "@letta-ai/letta-client/resources/conversations/messages";
 import type WebSocket from "ws";
 import { formatCompactPlanningFailure } from "@/agent/compaction-execute";
-import { getBackend } from "@/backend";
+import { type Backend, getBackend } from "@/backend";
 import { LocalBackend } from "@/backend/local/local-backend";
 import type {
   CompactionCancelCommand,
@@ -42,6 +42,12 @@ export type CompactionProtocolCommandContext = {
   socket: WebSocket;
   safeSocketSend: SafeSocketSend;
   runDetachedListenerTask: RunDetachedListenerTask;
+  /**
+   * Backend accessor. Production callers omit it and get the process-wide
+   * `getBackend`; a test that needs the *resolution itself* to fail injects a
+   * throwing accessor here instead of mocking the backend module.
+   */
+  resolveBackend?: () => Backend;
 };
 
 /**
@@ -67,6 +73,7 @@ export function handleCompactionProtocolCommand(
   }
 
   const command = parsed;
+  const resolveBackend = context.resolveBackend ?? getBackend;
   runDetachedListenerTask("compaction_protocol_command", async () => {
     const send: CompactionResponder = (payload) =>
       safeSocketSend(
@@ -75,8 +82,19 @@ export function handleCompactionProtocolCommand(
         "listener_compaction_send_failed",
         "listener_compaction_protocol",
       );
-    const backend = getBackend();
-    const local = backend instanceof LocalBackend ? backend : null;
+    // The backend resolution used to sit outside any catch. A detached task's
+    // rejection reaches no caller, so a throwing `getBackend` meant the client
+    // waited for a `*_response` that never came. Answer in the command's own
+    // error shape instead; §5.14's single-settle rule is unaffected because no
+    // preview or spend exists yet.
+    let local: LocalBackend | null;
+    try {
+      const backend = resolveBackend();
+      local = backend instanceof LocalBackend ? backend : null;
+    } catch (error) {
+      send(unresolvedBackendResponse(command, error));
+      return;
+    }
     switch (command.type) {
       case "compaction_prepare":
         await respondPrepare(command, local, send);
@@ -90,6 +108,55 @@ export function handleCompactionProtocolCommand(
     }
   });
   return true;
+}
+
+/**
+ * The error frame for a command whose backend could not be resolved.
+ *
+ * One frame per command type, in that command's own response shape, so the
+ * client's pending request settles on `success: false` instead of timing out.
+ */
+function unresolvedBackendResponse(
+  command:
+    | CompactionPrepareCommand
+    | CompactionCommitCommand
+    | CompactionCancelCommand,
+  error: unknown,
+):
+  | CompactionPrepareResponseMessage
+  | CompactionCommitResponseMessage
+  | CompactionCancelResponseMessage {
+  const reason = getErrorMessage(
+    error,
+    "Failed to resolve the backend for compaction",
+  );
+  switch (command.type) {
+    case "compaction_prepare":
+      return {
+        type: "compaction_prepare_response",
+        request_id: command.request_id,
+        success: false,
+        prepare_id: null,
+        topic_report: null,
+        error: reason,
+      } satisfies CompactionPrepareResponseMessage;
+    case "compaction_commit":
+      return {
+        type: "compaction_commit_response",
+        request_id: command.request_id,
+        success: false,
+        topic_report: null,
+        error: reason,
+      } satisfies CompactionCommitResponseMessage;
+    case "compaction_cancel":
+      return {
+        type: "compaction_cancel_response",
+        request_id: command.request_id,
+        success: false,
+        cancelled: false,
+        error: reason,
+      } satisfies CompactionCancelResponseMessage;
+  }
 }
 
 async function respondPrepare(

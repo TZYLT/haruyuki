@@ -92,6 +92,88 @@ import type {
   WsProtocolMessage,
 } from "./types/app-server-protocol";
 
+/**
+ * Stable answer for a command this client has no family wrapper for.
+ *
+ * The `code: sentence` shape follows the listener's protocol-error convention
+ * (`not_supported:` in `COMPACTION_LOCAL_BACKEND_REQUIRED_TEXT`,
+ * `prepare_expired:` in the pending-preview store): a machine-readable prefix,
+ * then copy. It is exported so callers and tests pin it — a wording change is a
+ * compatibility change, not a copy edit.
+ */
+export const APP_SERVER_UNKNOWN_FAMILY_TEXT =
+  "not_implemented: this app-server client has no wrapper for the requested command";
+
+export const APP_SERVER_UNKNOWN_FAMILY_CODE = "not_implemented";
+
+/** Rejection for a family command outside {@link FAMILY_COMMAND_TYPES}. */
+export class AppServerUnknownFamilyError extends Error {
+  readonly code: string = APP_SERVER_UNKNOWN_FAMILY_CODE;
+  readonly commandType: string;
+
+  constructor(commandType: string) {
+    super(`${APP_SERVER_UNKNOWN_FAMILY_TEXT} (received "${commandType}")`);
+    this.name = "AppServerUnknownFamilyError";
+    this.commandType = commandType;
+  }
+}
+
+/**
+ * Every discriminant the wrappers below send. Adding a wrapper means adding its
+ * discriminant here; a miss is not silent — {@link requestFamilyCommand} rejects
+ * it and the wrapper's own correlation test goes red.
+ */
+const FAMILY_COMMAND_TYPES: ReadonlySet<string> = new Set([
+  // cron
+  "cron_list",
+  "cron_get",
+  "cron_add",
+  "cron_update",
+  "cron_delete",
+  "cron_delete_all",
+  "cron_runs",
+  "cron_trigger",
+  "cron_pause",
+  "cron_resume",
+  // dream
+  "dream_status",
+  "dream_run",
+  "get_dream_settings",
+  "set_dream_settings",
+  "dream_note_append",
+  "dream_notes_list",
+  "dream_note_remove",
+  // compaction
+  "compaction_prepare",
+  "compaction_commit",
+  "compaction_cancel",
+  // usage
+  "usage_aggregate",
+  // embedding
+  "embedding_status",
+  "embedding_connect",
+  "embedding_enable",
+  "embedding_disable",
+  "embedding_build",
+  "embedding_cancel",
+  "embedding_profiles_list",
+  "embedding_profile_select",
+  "embedding_profile_delete",
+  "embedding_profile_pin",
+  "embedding_config_get",
+  "embedding_config_set",
+  "embedding_device",
+  "embedding_device_test",
+  // M1 additive families
+  "context_pending",
+  "topic_list",
+  "topic_mark",
+]);
+
+export function isAppServerFamilyCommandType(commandType: string): boolean {
+  return FAMILY_COMMAND_TYPES.has(commandType);
+}
+
 export abstract class AppServerClientFamilies {
   /**
    * Typed request seam shared by every family wrapper. `AppServerClient`
@@ -104,13 +186,37 @@ export abstract class AppServerClientFamilies {
     options?: AppServerFamilyCommandOptions<TMessage>,
   ): Promise<TMessage>;
 
+  /**
+   * Catch-all send used by every family wrapper below.
+   *
+   * The wrappers are the only place that knows which discriminants this client
+   * implements. A caller holding a raw/untyped command (a newer family, a
+   * script, a test) would otherwise hand it to {@link requestCommand} and wait
+   * for a response that can never correlate; only the socket timeout would end
+   * that wait. This seam answers an unsupported family immediately with a
+   * stable error, and keeps {@link FAMILY_COMMAND_TYPES} honest: a wrapper that
+   * forgot to register its discriminant stops working, which the family suites
+   * notice.
+   */
+  requestFamilyCommand<TMessage extends WsProtocolMessage>(
+    command: AppServerCommandBody,
+    expectedType: TMessage["type"],
+    options: AppServerFamilyCommandOptions<TMessage> = {},
+  ): Promise<TMessage> {
+    const commandType: string = command.type;
+    if (!isAppServerFamilyCommandType(commandType)) {
+      return Promise.reject(new AppServerUnknownFamilyError(commandType));
+    }
+    return this.requestCommand<TMessage>(command, expectedType, options);
+  }
+
   // ── M5-A additive families: cron, dream, compaction, usage ─────────
 
   cronList(
     command: AppServerFamilyCommandBody<CronListCommand> = {},
     options: AppServerFamilyCommandOptions<CronListResponseMessage> = {},
   ): Promise<CronListResponseMessage> {
-    return this.requestCommand<CronListResponseMessage>(
+    return this.requestFamilyCommand<CronListResponseMessage>(
       { type: "cron_list", ...command },
       "cron_list_response",
       options,
@@ -121,7 +227,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<CronGetCommand>,
     options: AppServerFamilyCommandOptions<CronGetResponseMessage> = {},
   ): Promise<CronGetResponseMessage> {
-    return this.requestCommand<CronGetResponseMessage>(
+    return this.requestFamilyCommand<CronGetResponseMessage>(
       { type: "cron_get", ...command },
       "cron_get_response",
       options,
@@ -132,7 +238,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<CronAddCommand>,
     options: AppServerFamilyCommandOptions<CronAddResponseMessage> = {},
   ): Promise<CronAddResponseMessage> {
-    return this.requestCommand<CronAddResponseMessage>(
+    return this.requestFamilyCommand<CronAddResponseMessage>(
       { type: "cron_add", ...command },
       "cron_add_response",
       options,
@@ -143,7 +249,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<CronUpdateCommand>,
     options: AppServerFamilyCommandOptions<CronUpdateResponseMessage> = {},
   ): Promise<CronUpdateResponseMessage> {
-    return this.requestCommand<CronUpdateResponseMessage>(
+    return this.requestFamilyCommand<CronUpdateResponseMessage>(
       { type: "cron_update", ...command },
       "cron_update_response",
       options,
@@ -154,7 +260,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<CronDeleteCommand>,
     options: AppServerFamilyCommandOptions<CronDeleteResponseMessage> = {},
   ): Promise<CronDeleteResponseMessage> {
-    return this.requestCommand<CronDeleteResponseMessage>(
+    return this.requestFamilyCommand<CronDeleteResponseMessage>(
       { type: "cron_delete", ...command },
       "cron_delete_response",
       options,
@@ -165,7 +271,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<CronDeleteAllCommand>,
     options: AppServerFamilyCommandOptions<CronDeleteAllResponseMessage> = {},
   ): Promise<CronDeleteAllResponseMessage> {
-    return this.requestCommand<CronDeleteAllResponseMessage>(
+    return this.requestFamilyCommand<CronDeleteAllResponseMessage>(
       { type: "cron_delete_all", ...command },
       "cron_delete_all_response",
       options,
@@ -176,7 +282,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<CronRunsCommand>,
     options: AppServerFamilyCommandOptions<CronRunsResponseMessage> = {},
   ): Promise<CronRunsResponseMessage> {
-    return this.requestCommand<CronRunsResponseMessage>(
+    return this.requestFamilyCommand<CronRunsResponseMessage>(
       { type: "cron_runs", ...command },
       "cron_runs_response",
       options,
@@ -187,7 +293,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<CronTriggerCommand>,
     options: AppServerFamilyCommandOptions<CronTriggerResponseMessage> = {},
   ): Promise<CronTriggerResponseMessage> {
-    return this.requestCommand<CronTriggerResponseMessage>(
+    return this.requestFamilyCommand<CronTriggerResponseMessage>(
       { type: "cron_trigger", ...command },
       "cron_trigger_response",
       options,
@@ -198,7 +304,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<CronPauseCommand>,
     options: AppServerFamilyCommandOptions<CronPauseResponseMessage> = {},
   ): Promise<CronPauseResponseMessage> {
-    return this.requestCommand<CronPauseResponseMessage>(
+    return this.requestFamilyCommand<CronPauseResponseMessage>(
       { type: "cron_pause", ...command },
       "cron_pause_response",
       options,
@@ -209,7 +315,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<CronResumeCommand>,
     options: AppServerFamilyCommandOptions<CronResumeResponseMessage> = {},
   ): Promise<CronResumeResponseMessage> {
-    return this.requestCommand<CronResumeResponseMessage>(
+    return this.requestFamilyCommand<CronResumeResponseMessage>(
       { type: "cron_resume", ...command },
       "cron_resume_response",
       options,
@@ -220,7 +326,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<DreamStatusCommand>,
     options: AppServerFamilyCommandOptions<DreamStatusResponseMessage> = {},
   ): Promise<DreamStatusResponseMessage> {
-    return this.requestCommand<DreamStatusResponseMessage>(
+    return this.requestFamilyCommand<DreamStatusResponseMessage>(
       { type: "dream_status", ...command },
       "dream_status_response",
       options,
@@ -231,7 +337,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<DreamRunCommand>,
     options: AppServerFamilyCommandOptions<DreamRunResponseMessage> = {},
   ): Promise<DreamRunResponseMessage> {
-    return this.requestCommand<DreamRunResponseMessage>(
+    return this.requestFamilyCommand<DreamRunResponseMessage>(
       { type: "dream_run", ...command },
       "dream_run_response",
       options,
@@ -242,7 +348,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<GetDreamSettingsCommand>,
     options: AppServerFamilyCommandOptions<GetDreamSettingsResponseMessage> = {},
   ): Promise<GetDreamSettingsResponseMessage> {
-    return this.requestCommand<GetDreamSettingsResponseMessage>(
+    return this.requestFamilyCommand<GetDreamSettingsResponseMessage>(
       { type: "get_dream_settings", ...command },
       "get_dream_settings_response",
       options,
@@ -253,7 +359,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<SetDreamSettingsCommand>,
     options: AppServerFamilyCommandOptions<SetDreamSettingsResponseMessage> = {},
   ): Promise<SetDreamSettingsResponseMessage> {
-    return this.requestCommand<SetDreamSettingsResponseMessage>(
+    return this.requestFamilyCommand<SetDreamSettingsResponseMessage>(
       { type: "set_dream_settings", ...command },
       "set_dream_settings_response",
       options,
@@ -264,7 +370,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<DreamNoteAppendCommand>,
     options: AppServerFamilyCommandOptions<DreamNoteAppendResponseMessage> = {},
   ): Promise<DreamNoteAppendResponseMessage> {
-    return this.requestCommand<DreamNoteAppendResponseMessage>(
+    return this.requestFamilyCommand<DreamNoteAppendResponseMessage>(
       { type: "dream_note_append", ...command },
       "dream_note_append_response",
       options,
@@ -275,7 +381,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<DreamNotesListCommand>,
     options: AppServerFamilyCommandOptions<DreamNotesListResponseMessage> = {},
   ): Promise<DreamNotesListResponseMessage> {
-    return this.requestCommand<DreamNotesListResponseMessage>(
+    return this.requestFamilyCommand<DreamNotesListResponseMessage>(
       { type: "dream_notes_list", ...command },
       "dream_notes_list_response",
       options,
@@ -286,7 +392,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<DreamNoteRemoveCommand>,
     options: AppServerFamilyCommandOptions<DreamNoteRemoveResponseMessage> = {},
   ): Promise<DreamNoteRemoveResponseMessage> {
-    return this.requestCommand<DreamNoteRemoveResponseMessage>(
+    return this.requestFamilyCommand<DreamNoteRemoveResponseMessage>(
       { type: "dream_note_remove", ...command },
       "dream_note_remove_response",
       options,
@@ -297,7 +403,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<CompactionPrepareCommand>,
     options: AppServerFamilyCommandOptions<CompactionPrepareResponseMessage> = {},
   ): Promise<CompactionPrepareResponseMessage> {
-    return this.requestCommand<CompactionPrepareResponseMessage>(
+    return this.requestFamilyCommand<CompactionPrepareResponseMessage>(
       { type: "compaction_prepare", ...command },
       "compaction_prepare_response",
       options,
@@ -308,7 +414,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<CompactionCommitCommand>,
     options: AppServerFamilyCommandOptions<CompactionCommitResponseMessage> = {},
   ): Promise<CompactionCommitResponseMessage> {
-    return this.requestCommand<CompactionCommitResponseMessage>(
+    return this.requestFamilyCommand<CompactionCommitResponseMessage>(
       { type: "compaction_commit", ...command },
       "compaction_commit_response",
       options,
@@ -319,7 +425,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<CompactionCancelCommand>,
     options: AppServerFamilyCommandOptions<CompactionCancelResponseMessage> = {},
   ): Promise<CompactionCancelResponseMessage> {
-    return this.requestCommand<CompactionCancelResponseMessage>(
+    return this.requestFamilyCommand<CompactionCancelResponseMessage>(
       { type: "compaction_cancel", ...command },
       "compaction_cancel_response",
       options,
@@ -330,7 +436,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<UsageAggregateCommand>,
     options: AppServerFamilyCommandOptions<UsageAggregateResponseMessage> = {},
   ): Promise<UsageAggregateResponseMessage> {
-    return this.requestCommand<UsageAggregateResponseMessage>(
+    return this.requestFamilyCommand<UsageAggregateResponseMessage>(
       { type: "usage_aggregate", ...command },
       "usage_aggregate_response",
       options,
@@ -343,7 +449,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<EmbeddingStatusCommand>,
     options: AppServerFamilyCommandOptions<EmbeddingStatusResponseMessage> = {},
   ): Promise<EmbeddingStatusResponseMessage> {
-    return this.requestCommand<EmbeddingStatusResponseMessage>(
+    return this.requestFamilyCommand<EmbeddingStatusResponseMessage>(
       { type: "embedding_status", ...command },
       "embedding_status_response",
       options,
@@ -354,7 +460,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<EmbeddingConnectCommand>,
     options: AppServerFamilyCommandOptions<EmbeddingConnectResponseMessage> = {},
   ): Promise<EmbeddingConnectResponseMessage> {
-    return this.requestCommand<EmbeddingConnectResponseMessage>(
+    return this.requestFamilyCommand<EmbeddingConnectResponseMessage>(
       { type: "embedding_connect", ...command },
       "embedding_connect_response",
       options,
@@ -365,7 +471,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<EmbeddingEnableCommand>,
     options: AppServerFamilyCommandOptions<EmbeddingEnableResponseMessage> = {},
   ): Promise<EmbeddingEnableResponseMessage> {
-    return this.requestCommand<EmbeddingEnableResponseMessage>(
+    return this.requestFamilyCommand<EmbeddingEnableResponseMessage>(
       { type: "embedding_enable", ...command },
       "embedding_enable_response",
       options,
@@ -376,7 +482,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<EmbeddingDisableCommand>,
     options: AppServerFamilyCommandOptions<EmbeddingDisableResponseMessage> = {},
   ): Promise<EmbeddingDisableResponseMessage> {
-    return this.requestCommand<EmbeddingDisableResponseMessage>(
+    return this.requestFamilyCommand<EmbeddingDisableResponseMessage>(
       { type: "embedding_disable", ...command },
       "embedding_disable_response",
       options,
@@ -387,7 +493,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<EmbeddingBuildCommand>,
     options: AppServerFamilyCommandOptions<EmbeddingBuildResponseMessage> = {},
   ): Promise<EmbeddingBuildResponseMessage> {
-    return this.requestCommand<EmbeddingBuildResponseMessage>(
+    return this.requestFamilyCommand<EmbeddingBuildResponseMessage>(
       { type: "embedding_build", ...command },
       "embedding_build_response",
       options,
@@ -398,7 +504,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<EmbeddingCancelCommand>,
     options: AppServerFamilyCommandOptions<EmbeddingCancelResponseMessage> = {},
   ): Promise<EmbeddingCancelResponseMessage> {
-    return this.requestCommand<EmbeddingCancelResponseMessage>(
+    return this.requestFamilyCommand<EmbeddingCancelResponseMessage>(
       { type: "embedding_cancel", ...command },
       "embedding_cancel_response",
       options,
@@ -409,7 +515,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<EmbeddingProfilesListCommand>,
     options: AppServerFamilyCommandOptions<EmbeddingProfilesListResponseMessage> = {},
   ): Promise<EmbeddingProfilesListResponseMessage> {
-    return this.requestCommand<EmbeddingProfilesListResponseMessage>(
+    return this.requestFamilyCommand<EmbeddingProfilesListResponseMessage>(
       { type: "embedding_profiles_list", ...command },
       "embedding_profiles_list_response",
       options,
@@ -420,7 +526,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<EmbeddingProfileSelectCommand>,
     options: AppServerFamilyCommandOptions<EmbeddingProfileSelectResponseMessage> = {},
   ): Promise<EmbeddingProfileSelectResponseMessage> {
-    return this.requestCommand<EmbeddingProfileSelectResponseMessage>(
+    return this.requestFamilyCommand<EmbeddingProfileSelectResponseMessage>(
       { type: "embedding_profile_select", ...command },
       "embedding_profile_select_response",
       options,
@@ -431,7 +537,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<EmbeddingProfileDeleteCommand>,
     options: AppServerFamilyCommandOptions<EmbeddingProfileDeleteResponseMessage> = {},
   ): Promise<EmbeddingProfileDeleteResponseMessage> {
-    return this.requestCommand<EmbeddingProfileDeleteResponseMessage>(
+    return this.requestFamilyCommand<EmbeddingProfileDeleteResponseMessage>(
       { type: "embedding_profile_delete", ...command },
       "embedding_profile_delete_response",
       options,
@@ -442,7 +548,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<EmbeddingProfilePinCommand>,
     options: AppServerFamilyCommandOptions<EmbeddingProfilePinResponseMessage> = {},
   ): Promise<EmbeddingProfilePinResponseMessage> {
-    return this.requestCommand<EmbeddingProfilePinResponseMessage>(
+    return this.requestFamilyCommand<EmbeddingProfilePinResponseMessage>(
       { type: "embedding_profile_pin", ...command },
       "embedding_profile_pin_response",
       options,
@@ -453,7 +559,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<EmbeddingConfigGetCommand>,
     options: AppServerFamilyCommandOptions<EmbeddingConfigGetResponseMessage> = {},
   ): Promise<EmbeddingConfigGetResponseMessage> {
-    return this.requestCommand<EmbeddingConfigGetResponseMessage>(
+    return this.requestFamilyCommand<EmbeddingConfigGetResponseMessage>(
       { type: "embedding_config_get", ...command },
       "embedding_config_get_response",
       options,
@@ -464,7 +570,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<EmbeddingConfigSetCommand>,
     options: AppServerFamilyCommandOptions<EmbeddingConfigSetResponseMessage> = {},
   ): Promise<EmbeddingConfigSetResponseMessage> {
-    return this.requestCommand<EmbeddingConfigSetResponseMessage>(
+    return this.requestFamilyCommand<EmbeddingConfigSetResponseMessage>(
       { type: "embedding_config_set", ...command },
       "embedding_config_set_response",
       options,
@@ -475,7 +581,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<EmbeddingDeviceCommand>,
     options: AppServerFamilyCommandOptions<EmbeddingDeviceResponseMessage> = {},
   ): Promise<EmbeddingDeviceResponseMessage> {
-    return this.requestCommand<EmbeddingDeviceResponseMessage>(
+    return this.requestFamilyCommand<EmbeddingDeviceResponseMessage>(
       { type: "embedding_device", ...command },
       "embedding_device_response",
       options,
@@ -486,7 +592,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<EmbeddingDeviceTestCommand>,
     options: AppServerFamilyCommandOptions<EmbeddingDeviceTestResponseMessage> = {},
   ): Promise<EmbeddingDeviceTestResponseMessage> {
-    return this.requestCommand<EmbeddingDeviceTestResponseMessage>(
+    return this.requestFamilyCommand<EmbeddingDeviceTestResponseMessage>(
       { type: "embedding_device_test", ...command },
       "embedding_device_test_response",
       options,
@@ -499,7 +605,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<ContextPendingCommand>,
     options: AppServerFamilyCommandOptions<ContextPendingResponseMessage> = {},
   ): Promise<ContextPendingResponseMessage> {
-    return this.requestCommand<ContextPendingResponseMessage>(
+    return this.requestFamilyCommand<ContextPendingResponseMessage>(
       { type: "context_pending", ...command },
       "context_pending_response",
       options,
@@ -510,7 +616,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<TopicListCommand>,
     options: AppServerFamilyCommandOptions<TopicListResponseMessage> = {},
   ): Promise<TopicListResponseMessage> {
-    return this.requestCommand<TopicListResponseMessage>(
+    return this.requestFamilyCommand<TopicListResponseMessage>(
       { type: "topic_list", ...command },
       "topic_list_response",
       options,
@@ -521,7 +627,7 @@ export abstract class AppServerClientFamilies {
     command: AppServerFamilyCommandBody<TopicMarkCommand>,
     options: AppServerFamilyCommandOptions<TopicMarkResponseMessage> = {},
   ): Promise<TopicMarkResponseMessage> {
-    return this.requestCommand<TopicMarkResponseMessage>(
+    return this.requestFamilyCommand<TopicMarkResponseMessage>(
       { type: "topic_mark", ...command },
       "topic_mark_response",
       options,

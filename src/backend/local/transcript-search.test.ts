@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { statSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import {
   LOCAL_TRANSCRIPT_PROVIDER_STACK,
   LOCAL_TRANSCRIPT_SCHEMA_VERSION,
 } from "@/backend/local/local-transcript";
+import { forEachJsonlRow } from "@/backend/local/local-transcript-read";
 import {
   loadRecallCorpus,
   rebuildConversationIndex,
@@ -16,6 +18,7 @@ import {
   matchesPhrase,
   type RankableSearchRecord,
   rankMatches,
+  searchLocalTranscriptMessages,
   termFrequency,
   termOccurrences,
   tokenize,
@@ -243,6 +246,155 @@ describe("the corpus producers honour the normalizedText contract", () => {
       for (const entry of corpus.records) {
         expect(entry.normalizedText).toBe(entry.tokens.join(" "));
       }
+    } finally {
+      await rm(storageDir, { recursive: true, force: true });
+    }
+  });
+});
+
+/**
+ * The transcript scan is streaming, so the tests below assert what it bought: a
+ * row larger than the 64 KB read chunk is still matched, a damaged row is
+ * skipped exactly as the tolerant whole-file reader skipped it, and a
+ * conversation's transcript is read once. The read counter is injected through
+ * `readRows`, so reverting `collectConversationMessages` to the whole-file
+ * reader (`readJsonlFileTolerant` + `transcriptMessageRows`) makes the count
+ * zero and the last two tests fail.
+ *
+ * The streamed record keeps no `normalizedText`; it still builds the phrase
+ * test's text with the same `tokens.join(" ")` expression `rankMatches` reads.
+ */
+describe("transcript search streams the transcript once", () => {
+  /** One transcript row: a `pi-session-entry` wrapping a user message. */
+  function entryRow(id: string, text: string, timestampMs: number): string {
+    return JSON.stringify({
+      type: "message",
+      id: `row-${id}`,
+      parentId: null,
+      timestamp: new Date(timestampMs).toISOString(),
+      message: {
+        id,
+        role: "user",
+        content: [{ type: "text", text }],
+      },
+    });
+  }
+
+  async function seedStreamTranscript(rows: readonly string[]): Promise<{
+    storageDir: string;
+    messagesPath: string;
+  }> {
+    const storageDir = await mkdtemp(join(tmpdir(), "haru-search-stream-"));
+    const conversationDir = join(storageDir, "conversations", "stream");
+    await mkdir(conversationDir, { recursive: true });
+    await writeFile(
+      join(conversationDir, "conversation.json"),
+      `${JSON.stringify({
+        id: "conv-stream",
+        agent_id: "agent-stream",
+        in_context_message_ids: [],
+      })}\n`,
+    );
+    await writeFile(
+      join(conversationDir, "manifest.json"),
+      `${JSON.stringify({
+        schema_version: LOCAL_TRANSCRIPT_SCHEMA_VERSION,
+        message_format: LOCAL_TRANSCRIPT_MESSAGE_FORMAT,
+        provider_stack: LOCAL_TRANSCRIPT_PROVIDER_STACK,
+        created_at: "2026-01-01T00:00:00.000Z",
+      })}\n`,
+    );
+    const messagesPath = join(conversationDir, "messages.jsonl");
+    await writeFile(messagesPath, `${rows.join("\n")}\n`);
+    return { storageDir, messagesPath };
+  }
+
+  function scanCounter(): {
+    readRows: (path: string, onRow: (line: string) => void) => void;
+    scans: () => number;
+    rows: () => number;
+  } {
+    let scans = 0;
+    let rows = 0;
+    return {
+      readRows: (path, onRow) => {
+        scans += 1;
+        forEachJsonlRow(path, (line) => {
+          rows += 1;
+          onRow(line);
+        });
+      },
+      scans: () => scans,
+      rows: () => rows,
+    };
+  }
+
+  test("matches a row far larger than the 64 KB read chunk", async () => {
+    const counter = scanCounter();
+    const { storageDir, messagesPath } = await seedStreamTranscript([
+      entryRow("small-row", "an ordinary row", 1),
+      entryRow("huge-row", `needle ${"x".repeat(200_000)}`, 2),
+    ]);
+    try {
+      expect(statSync(messagesPath).size).toBeGreaterThan(64 * 1024 * 2);
+      const results = searchLocalTranscriptMessages(
+        storageDir,
+        { query: "needle", agent_id: "agent-stream" },
+        { readRows: counter.readRows },
+      );
+      expect(results.map((result) => result.message_id)).toEqual(["huge-row"]);
+      expect(counter.scans()).toBe(1);
+      expect(counter.rows()).toBe(2);
+    } finally {
+      await rm(storageDir, { recursive: true, force: true });
+    }
+  });
+
+  test("skips a damaged row and still searches the rest", async () => {
+    const { storageDir } = await seedStreamTranscript([
+      entryRow("before", "alpha needle", 1),
+      "{corrupt",
+      entryRow("after", "omega needle", 2),
+    ]);
+    try {
+      // The whole-file reader this replaces was the tolerant one: one
+      // interrupted append must not cost the other rows.
+      const results = searchLocalTranscriptMessages(storageDir, {
+        query: "needle",
+        agent_id: "agent-stream",
+      });
+      expect(results.map((result) => result.message_id).sort()).toEqual([
+        "after",
+        "before",
+      ]);
+    } finally {
+      await rm(storageDir, { recursive: true, force: true });
+    }
+  });
+
+  test("walks every row of a long transcript one time", async () => {
+    const rowCount = 300;
+    const counter = scanCounter();
+    const { storageDir } = await seedStreamTranscript([
+      entryRow("oldest-match", "alpha needle", 1),
+      ...Array.from({ length: rowCount - 2 }, (_, index) =>
+        entryRow(`filler-${index}`, `filler ${index}`, index + 2),
+      ),
+      entryRow("newest-match", "omega needle", rowCount),
+    ]);
+    try {
+      const results = searchLocalTranscriptMessages(
+        storageDir,
+        { query: "needle", agent_id: "agent-stream", limit: 10 },
+        { readRows: counter.readRows },
+      );
+      // Both ends of the file are reachable: the scan did not stop early.
+      expect(results.map((result) => result.message_id).sort()).toEqual([
+        "newest-match",
+        "oldest-match",
+      ]);
+      expect(counter.scans()).toBe(1);
+      expect(counter.rows()).toBe(rowCount);
     } finally {
       await rm(storageDir, { recursive: true, force: true });
     }

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  buildPendingToolCallRecoveryDecisions,
   classifyPreStreamConflict,
   extractConflictDetail,
   extractConversationBusyRunId,
@@ -13,9 +14,13 @@ import {
   isInvalidToolCallIdsError,
   isNonRetryableProviderErrorDetail,
   isRetryableProviderErrorDetail,
+  type PendingToolCallEvidenceLookup,
+  type PendingToolCallOutcome,
+  type PendingToolCallRecoveryStatus,
   parseRetryAfterHeaderMs,
   rebuildInputWithFreshDenials,
   refreshInputOtidsForNewRequest,
+  STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
   shouldAttemptApprovalRecovery,
   shouldRetryPostStreamRunError,
   shouldRetryPreStreamTransientError,
@@ -902,5 +907,74 @@ describe("isEmptyResponseRetryable", () => {
     expect(
       isEmptyResponseRetryable("llm_error", "Connection error occurred", 0, 2),
     ).toBe(false);
+  });
+});
+
+// ── Pending tool-call recovery split (docs/51-6 §4.4) ───────────────
+
+describe("buildPendingToolCallRecoveryDecisions", () => {
+  const approval = {
+    toolCallId: "call-1",
+    toolName: "Bash",
+    toolArgs: "{}",
+  };
+
+  function evidence(
+    status: PendingToolCallRecoveryStatus,
+    outcome: PendingToolCallOutcome | null = null,
+  ): PendingToolCallEvidenceLookup {
+    return { status: () => status, outcome: () => outcome };
+  }
+
+  test("completed approves with a precomputed result and runs nothing", () => {
+    const decisions = buildPendingToolCallRecoveryDecisions(
+      [approval],
+      evidence("completed", "ok"),
+    );
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({
+      type: "approve",
+      approval,
+      precomputedResult: { status: "success" },
+    });
+  });
+
+  test("a denied outcome replays as an error result, never an execution", () => {
+    const decisions = buildPendingToolCallRecoveryDecisions(
+      [approval],
+      evidence("completed", "denied"),
+    );
+    expect(decisions[0]).toMatchObject({
+      type: "approve",
+      precomputedResult: { status: "error" },
+    });
+  });
+
+  test("started denies with the exact recovery reason", () => {
+    const decisions = buildPendingToolCallRecoveryDecisions(
+      [approval],
+      evidence("started"),
+    );
+    expect(decisions).toEqual([
+      {
+        type: "deny",
+        approval,
+        reason: STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
+      },
+    ]);
+    expect(decisions[0]?.reason).toBe(
+      "The agent harness closed this pending tool call while recovering from an interrupted turn. The call had started, but its result was not recorded, so it may or may not have run. Check whether its effect already happened before running it again.",
+    );
+  });
+
+  test("unstarted leaves the call to the normal approval path", () => {
+    const decisions = buildPendingToolCallRecoveryDecisions(
+      [approval],
+      evidence("unstarted"),
+    );
+    expect(decisions).toEqual([{ type: "approve", approval }]);
+    expect(
+      (decisions[0] as { precomputedResult?: unknown }).precomputedResult,
+    ).toBeUndefined();
   });
 });

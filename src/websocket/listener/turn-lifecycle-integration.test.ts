@@ -559,6 +559,7 @@ describe("listener turn lifecycle integration", () => {
         agentId: "agent-1",
         conversationId: "conv-1",
         turnId: "test-turn-1",
+        ledgerUsage: () => () => {},
       },
     );
     const payloads = sentPayloads.map((payload) => JSON.parse(payload));
@@ -602,6 +603,7 @@ describe("listener turn lifecycle integration", () => {
         agentId: "agent-1",
         conversationId: "conv-1",
         turnId: "test-turn-1",
+        ledgerUsage: () => () => {},
       },
     );
 

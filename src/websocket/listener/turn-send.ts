@@ -31,6 +31,7 @@ import {
   updateTurnInputMessagesPreservingOtids,
 } from "./turn-input-state";
 import type { TurnFinishTransition, TurnLease } from "./turn-lifecycle";
+import type { ListenerTurnAccounting } from "./turn-usage-record";
 import type { ConversationRuntime } from "./types";
 
 type SendOptions = NonNullable<Parameters<typeof sendMessageStream>[2]>;
@@ -167,6 +168,14 @@ export function createTurnInputSender(params: {
   buildSendOptions: () => Parameters<typeof sendMessageStream>[2];
   onTerminal: (transition: TurnFinishTransition) => void;
   getTurnId: () => string;
+  /**
+   * The turn owner's accounting.
+   *
+   * A recovery round can end the turn itself (`kind: "terminal"`) and its spend
+   * belongs to this turn, so the sender finishes through the same ledger contract
+   * as the owner and hands every recovery drain to the owner's accumulator.
+   */
+  accounting: ListenerTurnAccounting;
 }): {
   send: (
     input: Array<MessageCreate | ApprovalCreate>,
@@ -185,6 +194,7 @@ export function createTurnInputSender(params: {
           params.socket,
           params.runtime,
           params.turnLease,
+          { recordUsage: params.accounting.recordRecoveryUsage },
         );
       }
       return {
@@ -196,6 +206,7 @@ export function createTurnInputSender(params: {
           params.socket,
           params.runtime,
           params.turnLease,
+          params.accounting.recordRecoveryUsage,
         ),
       };
     },
@@ -213,6 +224,7 @@ export function createTurnInputSender(params: {
             agentId: params.agentId,
             conversationId: params.conversationId,
             turnId: params.getTurnId(),
+            ledgerUsage: params.accounting.ledgerUsage,
           },
         ),
       );

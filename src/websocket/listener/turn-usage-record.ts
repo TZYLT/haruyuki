@@ -7,7 +7,7 @@
  * `recordPromptUsage`; a module of its own so the mapping is testable without a
  * runtime and the cron gate stays visible where the row is written.
  */
-import type { SessionStats, TrajectoryStatsSnapshot } from "@/agent/stats";
+import { SessionStats, type TrajectoryStatsSnapshot } from "@/agent/stats";
 import type { Buffers } from "@/cli/helpers/accumulator";
 import type { DrainResult } from "@/cli/helpers/stream";
 import type { UsageStatistics } from "@/types/protocol";
@@ -20,6 +20,20 @@ import {
 import { peekScheduledRunContext } from "@/usage/scheduled-run-context";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { isZeroUsageCost } from "@/utils/usage-cost";
+import { buildTurnUsage, type finishListenerTurn } from "./turn-terminal";
+
+/**
+ * The terminal options a turn hands `finishListenerTurn`, minus the ledger sink.
+ *
+ * A turn owner that centralizes accounting (it holds the stats and buffers) takes
+ * this shape and attaches the sink itself; a terminal helper that resolves its own
+ * stop reason declares its own ledger factory instead. Every direct call to
+ * `finishListenerTurn` still has to supply the required `ledgerUsage`.
+ */
+export type FinishTurnOptions = Omit<
+  Parameters<typeof finishListenerTurn>[2],
+  "ledgerUsage"
+>;
 
 /**
  * Fold one drained stream into the turn's trajectory.
@@ -56,6 +70,156 @@ export interface ListenerTurnLedgerPayload {
   stats: SessionStats;
   /** Turn totals in the wire shape: tokens plus the backend's step count. */
   usage: UsageStatistics;
+}
+
+/**
+ * Assemble one turn's ledger input.
+ *
+ * The single construction point for the payload: the turn owner and the recovered
+ * terminal paths all hand back the same shape, so a new terminal path cannot
+ * invent a row with fields the others do not have. `stats` stays live — the record
+ * builder reads its trajectory when the finished transition ends the turn.
+ */
+export function buildListenerTurnLedgerPayload(
+  input: ListenerTurnLedgerPayload,
+): ListenerTurnLedgerPayload {
+  return {
+    agentId: input.agentId ?? null,
+    conversationId: input.conversationId,
+    model: input.model ?? null,
+    stopReason: input.stopReason,
+    wallMs: Math.max(0, input.wallMs),
+    stats: input.stats,
+    usage: input.usage,
+  };
+}
+
+/**
+ * The write `finishListenerTurn` performs once per finished turn.
+ *
+ * A drop is a debug line, never a turn failure: usage is observability, and the
+ * turn that produced it must not fail because its row could not be written.
+ */
+export function createListenerTurnLedgerSink(
+  payload: ListenerTurnLedgerPayload,
+): () => void {
+  return () => {
+    recordListenerTurnUsage(payload).catch((error: unknown) => {
+      debugWarn(
+        "usage",
+        `listener turn usage write failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    });
+  };
+}
+
+/**
+ * Builds the ledger write for one terminal stop reason.
+ *
+ * Recovery call sites resolve their stop reason internally, so they take the
+ * factory rather than a fixed payload. The sink it returns is invoked after the
+ * lifecycle's finished transition — the lease remains the exactly-once gate.
+ */
+export type ListenerTurnLedgerFactory = (
+  stopReason: StopReasonType,
+) => () => void;
+
+/**
+ * The turn's accounting sink for a recovery drain.
+ *
+ * A recovery stream drains into buffers of its own, so it hands those buffers
+ * back instead of folding itself in: the turn's accumulator (and the ledger row
+ * it eventually writes) is the one that must see the spend.
+ */
+export type ListenerTurnUsageRecorder = (
+  recoveryBuffers: Buffers,
+  result: DrainResult,
+) => void;
+
+/** One turn's accounting, shared by its own drain and every recovery round. */
+export interface ListenerTurnAccounting {
+  /** The turn's trajectory; every drain folds its delta into this. */
+  stats: SessionStats;
+  /** Builds the single write `finishListenerTurn` performs for a stop reason. */
+  ledgerUsage: ListenerTurnLedgerFactory;
+  /** The turn's accumulator, handed down to the recovery plumbing. */
+  recordRecoveryUsage: ListenerTurnUsageRecorder;
+}
+
+/**
+ * Assemble the accounting a turn hands to its terminal and recovery paths.
+ *
+ * Kept here so the turn owners stay thin and every terminal path shares one
+ * construction: the turn's trajectory and start clock, the agent/model wall-clock
+ * defaults, the wire `usage` shape, and the recovery fold all come from one place.
+ * The model is read lazily — the runtime resolves it after setup — and the row is
+ * only written after the lifecycle's finished transition.
+ */
+export function createListenerTurnAccounting(input: {
+  agentId: string | null;
+  conversationId: string;
+  /** Read at write time: the runtime resolves the model after setup. */
+  getModel: () => string | null;
+  buffers: Buffers;
+}): ListenerTurnAccounting {
+  // The turn's own totals, for the usage ledger: a session-level accumulator the
+  // drain loop folds into and this module writes from once.
+  const stats = new SessionStats();
+  const startedAtMs = performance.now();
+  const { buffers } = input;
+  return {
+    stats,
+    ledgerUsage: (stopReason) =>
+      createListenerTurnLedgerSink(
+        buildListenerTurnLedgerPayload({
+          agentId: input.agentId,
+          conversationId: input.conversationId,
+          model: input.getModel(),
+          stopReason,
+          wallMs: performance.now() - startedAtMs,
+          stats,
+          usage: buildTurnUsage(buffers.usage),
+        }),
+      ),
+    recordRecoveryUsage: (recoveryBuffers, result) =>
+      accumulateRecoveryTurnUsage(stats, buffers, recoveryBuffers, result),
+  };
+}
+
+/**
+ * Fold one recovery drain into the turn's totals.
+ *
+ * `updateUsageFromBuffers` deltas against the turn's *last* snapshot, so a
+ * recovery round's own counters (which start at zero) would be dropped whenever
+ * the turn's are already ahead. Adding the round's totals to the turn's buffers
+ * first makes the existing delta path see exactly this round, and keeps the wire
+ * totals `finishListenerTurn` publishes in step with the ledger row.
+ */
+export function accumulateRecoveryTurnUsage(
+  stats: SessionStats,
+  turnBuffers: Buffers,
+  recoveryBuffers: Buffers,
+  result: DrainResult,
+): void {
+  const source = recoveryBuffers.usage;
+  // A round that reported no request has no spend to fold, and starting the
+  // trajectory for it would emit the zero row `recordListenerTurnUsage` refuses.
+  if (source.stepCount === 0 && !result.usageSteps) return;
+  const target = turnBuffers.usage;
+  target.promptTokens += source.promptTokens;
+  target.completionTokens += source.completionTokens;
+  target.totalTokens += source.totalTokens;
+  target.cachedInputTokens += source.cachedInputTokens;
+  target.cacheWriteTokens += source.cacheWriteTokens;
+  target.reasoningTokens += source.reasoningTokens;
+  target.stepCount += source.stepCount;
+  // Context occupancy is a snapshot of the last request, not a sum.
+  if (source.contextTokens !== undefined) {
+    target.contextTokens = source.contextTokens;
+  }
+  accumulateListenerTurnUsage(stats, turnBuffers, result);
 }
 
 export interface ListenerTurnUsageInput

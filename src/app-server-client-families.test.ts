@@ -13,6 +13,13 @@ import {
   type AppServerSocketOptions,
   createAppServerClient,
 } from "./app-server-client";
+import {
+  APP_SERVER_UNKNOWN_FAMILY_CODE,
+  APP_SERVER_UNKNOWN_FAMILY_TEXT,
+  AppServerUnknownFamilyError,
+  isAppServerFamilyCommandType,
+} from "./app-server-client-families";
+import type { AppServerCommandBody } from "./app-server-client-shared";
 import type { EmbeddingConnectPatch } from "./types/app-server-protocol";
 
 type Listener = (event: unknown) => void;
@@ -792,6 +799,91 @@ describe("embedding family helpers", () => {
     };
     socket.receive(response);
     expect(await pending).toMatchObject(response);
+    client.close();
+  });
+});
+
+/**
+ * The unknown-family catch-all is the only place this client answers locally
+ * instead of sending a frame. It exists so a command the wrappers do not know
+ * fails fast with a pinned message, rather than waiting out the socket timeout
+ * for a response that can never correlate. The text is asserted verbatim: a
+ * reword is a compatibility change, so it must be a deliberate edit here.
+ */
+const FAMILY_COMMAND_DISCRIMINANTS = [
+  "cron_list",
+  "cron_get",
+  "cron_add",
+  "cron_update",
+  "cron_delete",
+  "cron_delete_all",
+  "cron_runs",
+  "cron_trigger",
+  "cron_pause",
+  "cron_resume",
+  "dream_status",
+  "dream_run",
+  "get_dream_settings",
+  "set_dream_settings",
+  "dream_note_append",
+  "dream_notes_list",
+  "dream_note_remove",
+  "compaction_prepare",
+  "compaction_commit",
+  "compaction_cancel",
+  "usage_aggregate",
+  "embedding_status",
+  "embedding_connect",
+  "embedding_enable",
+  "embedding_disable",
+  "embedding_build",
+  "embedding_cancel",
+  "embedding_profiles_list",
+  "embedding_profile_select",
+  "embedding_profile_delete",
+  "embedding_profile_pin",
+  "embedding_config_get",
+  "embedding_config_set",
+  "embedding_device",
+  "embedding_device_test",
+  "context_pending",
+  "topic_list",
+  "topic_mark",
+] as const;
+
+describe("unknown-family catch-all", () => {
+  test("every wrapper discriminant is registered", () => {
+    for (const commandType of FAMILY_COMMAND_DISCRIMINANTS) {
+      expect(isAppServerFamilyCommandType(commandType), commandType).toBe(true);
+    }
+  });
+
+  test("an unregistered command is rejected with the pinned text, never sent", async () => {
+    const { client, socket } = createFakeClient();
+    const rejection = await client
+      .requestFamilyCommand(
+        { type: "cron_unimplemented_probe" } as unknown as AppServerCommandBody,
+        "cron_list_response",
+      )
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    expect(rejection).toBeInstanceOf(AppServerUnknownFamilyError);
+    expect(rejection).toMatchObject({
+      name: "AppServerUnknownFamilyError",
+      code: "not_implemented",
+      commandType: "cron_unimplemented_probe",
+      message:
+        'not_implemented: this app-server client has no wrapper for the requested command (received "cron_unimplemented_probe")',
+    });
+    expect(APP_SERVER_UNKNOWN_FAMILY_CODE).toBe("not_implemented");
+    expect(APP_SERVER_UNKNOWN_FAMILY_TEXT.startsWith("not_implemented: ")).toBe(
+      true,
+    );
+    // The point of answering locally: nothing went on the wire, so there is no
+    // request id to correlate and no pending request to time out.
+    expect(socket.sent).toEqual([]);
     client.close();
   });
 });

@@ -24,7 +24,7 @@ import {
   finishTurnIfMaxTurnsReached,
   shouldStopForMaxTurns,
 } from "./turn-max-turns";
-import type { finishListenerTurn } from "./turn-terminal";
+import type { FinishTurnOptions } from "./turn-usage-record";
 import type { StartListenerOptions } from "./types";
 
 const MAX_STEPS_MESSAGE = "Maximum turns limit reached";
@@ -172,7 +172,7 @@ describe("finishTurnIfMaxTurnsReached", () => {
       step_count: 1,
     } as never);
     const socket = createOpenTransport();
-    const finished: Array<Parameters<typeof finishListenerTurn>[2]> = [];
+    const finished: FinishTurnOptions[] = [];
 
     const handled = finishTurnIfMaxTurnsReached({
       runtime,

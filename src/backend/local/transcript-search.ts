@@ -13,7 +13,7 @@ import {
   type LocalTranscriptManifest,
   readJsonFileOrUndefined,
 } from "./local-transcript";
-import { readJsonlFileTolerant } from "./local-transcript-read";
+import { forEachJsonlRow } from "./local-transcript-read";
 import type { StoredMessage } from "./local-types";
 
 export type LocalTranscriptSearchBody = {
@@ -45,10 +45,21 @@ export type TranscriptMessageRow = {
   entryType: "message" | "compaction";
 };
 
-type SearchableStoredMessage = {
-  message: StoredMessage;
-  normalizedText: string;
-  tokens: string[];
+/**
+ * One message of a conversation, reduced to what ranking needs.
+ *
+ * `message` is kept only for a row that matched the query: everything else
+ * keeps the few numbers BM25 reads, so searching a long transcript never holds
+ * its messages — let alone their tokens — in memory.
+ */
+type SearchRecord = {
+  message?: StoredMessage;
+  date: string;
+  conversationId?: string;
+  messageType?: string;
+  tokenCount: number;
+  /** Occurrences of each parsed query term, in query order. */
+  termFrequencies: number[];
   score: number;
   isSearchEcho: boolean;
 };
@@ -74,6 +85,13 @@ export type RankableSearchRecord = {
 
 type LocalTranscriptSearchOptions = {
   currentConversationId?: string;
+  /**
+   * Row source for one conversation's transcript, defaulting to
+   * `forEachJsonlRow`. A caller can substitute a reader that counts or bounds
+   * the reads, which is how "each transcript is read once" is observed: the
+   * scan has exactly one reader invocation per conversation.
+   */
+  readRows?: (path: string, onRow: (line: string) => void) => void;
 };
 
 export function conversationSearchRecord(
@@ -104,12 +122,8 @@ export function transcriptFormat(
   manifest: LocalTranscriptManifest | undefined,
   rows: readonly unknown[],
 ): LocalTranscriptMessageFormat | undefined {
-  if (
-    manifest?.message_format === LOCAL_TRANSCRIPT_MESSAGE_FORMAT ||
-    manifest?.message_format === LOCAL_TRANSCRIPT_LEGACY_MESSAGE_FORMAT
-  ) {
-    return manifest.message_format;
-  }
+  const fromManifest = transcriptFormatFromManifest(manifest);
+  if (fromManifest) return fromManifest;
 
   // Best-effort fallback for tests or partially migrated stores. Normal local
   // backend startup enforces manifests for non-empty legacy transcripts, but
@@ -126,38 +140,61 @@ export function transcriptFormat(
   return undefined;
 }
 
+/**
+ * The format a manifest alone names. Streaming callers decide from the manifest
+ * first and sniff the first data row themselves, because the rows are gone by
+ * the time an unversioned transcript has been read.
+ */
+function transcriptFormatFromManifest(
+  manifest: LocalTranscriptManifest | undefined,
+): LocalTranscriptMessageFormat | undefined {
+  if (
+    manifest?.message_format === LOCAL_TRANSCRIPT_MESSAGE_FORMAT ||
+    manifest?.message_format === LOCAL_TRANSCRIPT_LEGACY_MESSAGE_FORMAT
+  ) {
+    return manifest.message_format;
+  }
+  return undefined;
+}
+
 export function transcriptMessageRows(
   rows: readonly unknown[],
   format: LocalTranscriptMessageFormat,
 ): TranscriptMessageRow[] {
-  if (format === LOCAL_TRANSCRIPT_LEGACY_MESSAGE_FORMAT) {
-    return rows
-      .map((row, sourceIndex) => ({ row, sourceIndex }))
-      .filter((item): item is { row: LocalMessage; sourceIndex: number } =>
-        isLocalMessage(item.row),
-      )
-      .map(({ row, sourceIndex }) => ({
-        timestamp: row.metadata?.created_at,
-        message: row,
-        sourceIndex,
-        entryType: "message" as const,
-      }));
-  }
-
   const messageRows: TranscriptMessageRow[] = [];
   rows.forEach((row, sourceIndex) => {
-    if (!isRecord(row)) return;
-    if (row.type !== "message" && row.type !== "compaction") return;
-    const message = row.message;
-    if (!isLocalMessage(message)) return;
-    messageRows.push({
-      timestamp: typeof row.timestamp === "string" ? row.timestamp : undefined,
-      message,
-      sourceIndex,
-      entryType: row.type === "compaction" ? "compaction" : "message",
-    });
+    const messageRow = transcriptMessageRow(row, sourceIndex, format);
+    if (messageRow) messageRows.push(messageRow);
   });
   return messageRows;
+}
+
+/** {@link transcriptMessageRows} for one row, for the streaming read. */
+function transcriptMessageRow(
+  row: unknown,
+  sourceIndex: number,
+  format: LocalTranscriptMessageFormat,
+): TranscriptMessageRow | undefined {
+  if (format === LOCAL_TRANSCRIPT_LEGACY_MESSAGE_FORMAT) {
+    if (!isLocalMessage(row)) return undefined;
+    return {
+      timestamp: row.metadata?.created_at,
+      message: row,
+      sourceIndex,
+      entryType: "message",
+    };
+  }
+
+  if (!isRecord(row)) return undefined;
+  if (row.type !== "message" && row.type !== "compaction") return undefined;
+  const message = row.message;
+  if (!isLocalMessage(message)) return undefined;
+  return {
+    timestamp: typeof row.timestamp === "string" ? row.timestamp : undefined,
+    message,
+    sourceIndex,
+    entryType: row.type === "compaction" ? "compaction" : "message",
+  };
 }
 
 export function textFromContent(content: unknown): string {
@@ -403,44 +440,89 @@ export function parseQuery(query: string): ParsedQuery {
   };
 }
 
-export function rankMatches<T extends RankableSearchRecord>(
+/**
+ * The per-record facts the BM25 core reads.
+ *
+ * Two corpora answer through this same interface: a token record (the recall
+ * index and every other in-memory producer) and a streamed frequency record
+ * (transcript search, which discards a message's tokens as soon as it has
+ * counted the query terms in them). That keeps the scoring formula in one
+ * place instead of a second copy that could drift from it.
+ */
+type RankingAccessors<T> = {
+  isSearchEcho: (record: T) => boolean;
+  tokenCount: (record: T) => number;
+  /** Whether the record contains the query term at `termIndex`. */
+  hasTermAt: (record: T, termIndex: number) => boolean;
+  /** Occurrences of the query term at `termIndex` in the record. */
+  occurrencesAt: (record: T, termIndex: number) => number;
+};
+
+function tokenRecordAccessors<T extends RankableSearchRecord>(
+  terms: readonly string[],
+): RankingAccessors<T> {
+  return {
+    isSearchEcho: (record) => record.isSearchEcho,
+    tokenCount: (record) => record.tokens.length,
+    hasTermAt: (record, termIndex) => hasTerm(record, terms[termIndex] ?? ""),
+    occurrencesAt: (record, termIndex) =>
+      termOccurrences(record, terms[termIndex] ?? ""),
+  };
+}
+
+const streamedRecordAccessors: RankingAccessors<SearchRecord> = {
+  isSearchEcho: (record) => record.isSearchEcho,
+  tokenCount: (record) => record.tokenCount,
+  hasTermAt: (record, termIndex) =>
+    (record.termFrequencies[termIndex] ?? 0) > 0,
+  occurrencesAt: (record, termIndex) => record.termFrequencies[termIndex] ?? 0,
+};
+
+/**
+ * BM25 over the records `candidates` names: document frequency and average
+ * length come from the whole corpus (echo records excluded when any remain),
+ * scores from the candidates only.
+ */
+function rankRecords<T extends object>(
   records: readonly T[],
+  candidates: readonly number[],
   query: ParsedQuery,
-  options: { shouldStop?: SearchStopSignal } = {},
+  accessors: RankingAccessors<T>,
+  shouldStop?: SearchStopSignal,
 ): Array<T & { score: number }> {
-  const shouldStop = options.shouldStop;
-  const phraseMatches = records.filter((record) =>
-    query.phrases.every((phrase) =>
-      matchesPhrase(record.normalizedText, phrase),
-    ),
-  );
-  const candidates = phraseMatches.filter(
-    (record) =>
-      query.phrases.length > 0 ||
-      query.terms.some((term) => hasTerm(record, term)),
-  );
   if (candidates.length === 0) return [];
 
-  const historicalRecords = records.filter((record) => !record.isSearchEcho);
-  const corpus = historicalRecords.length > 0 ? historicalRecords : records;
-  const documentFrequency = new Map<string, number>();
-  for (const term of query.terms) {
+  const historicalIndexes: number[] = [];
+  records.forEach((record, index) => {
+    if (!accessors.isSearchEcho(record)) historicalIndexes.push(index);
+  });
+  const corpus =
+    historicalIndexes.length > 0
+      ? historicalIndexes
+      : records.map((_record, index) => index);
+  const averageLength =
+    corpus.reduce(
+      (sum, index) => sum + accessors.tokenCount(records[index] as T),
+      0,
+    ) / corpus.length;
+  const documentFrequency: number[] = [];
+  for (let termIndex = 0; termIndex < query.terms.length; termIndex += 1) {
     // Document frequency walks the whole corpus once per term — the second
     // largest cost after scoring itself, so it gets a checkpoint too.
     if (shouldStop?.()) break;
-    documentFrequency.set(
-      term,
-      corpus.filter((record) => hasTerm(record, term)).length,
-    );
+    let inDocuments = 0;
+    for (const index of corpus) {
+      if (accessors.hasTermAt(records[index] as T, termIndex)) {
+        inDocuments += 1;
+      }
+    }
+    documentFrequency.push(inDocuments);
   }
-  const averageLength =
-    corpus.reduce((sum, record) => sum + record.tokens.length, 0) /
-    corpus.length;
   const k1 = 1.2;
   const b = 0.75;
 
   const scored: Array<T & { score: number }> = [];
-  for (const record of candidates) {
+  for (const index of candidates) {
     // Stopping here returns the scores computed so far: a truncated ranking is a
     // ranking, and the caller has already decided what to do with a partial result
     // (it marks the run degraded and injects what it has). An expiry during the
@@ -448,22 +530,25 @@ export function rankMatches<T extends RankableSearchRecord>(
     // completion before the first candidate is scored, so a term it never reached
     // has no frequency, and the run returns nothing rather than something wrong.
     if (shouldStop?.()) break;
+    const record = records[index] as T;
+    const tokenCount = accessors.tokenCount(record);
     let score = 0;
-    for (const term of query.terms) {
-      const frequency = termOccurrences(record, term);
+    for (let termIndex = 0; termIndex < query.terms.length; termIndex += 1) {
+      const frequency = accessors.occurrencesAt(record, termIndex);
       if (frequency === 0) continue;
       // A term the frequency pass never reached is read as the most common term
       // there can be, not the rarest: an unknown frequency must not inflate a
       // score, and the only way to be missing here is for the pass to have been
       // cut short.
-      const frequencyInDocuments = documentFrequency.get(term) ?? corpus.length;
+      const frequencyInDocuments =
+        documentFrequency[termIndex] ?? corpus.length;
       const inverseDocumentFrequency = Math.log(
         1 +
           (corpus.length - frequencyInDocuments + 0.5) /
             (frequencyInDocuments + 0.5),
       );
       const lengthNormalization =
-        1 - b + b * (record.tokens.length / Math.max(averageLength, 1));
+        1 - b + b * (tokenCount / Math.max(averageLength, 1));
       score +=
         inverseDocumentFrequency *
         ((frequency * (k1 + 1)) / (frequency + k1 * lengthNormalization));
@@ -471,9 +556,43 @@ export function rankMatches<T extends RankableSearchRecord>(
     // Quotes remain strict filters and receive a boost so exact phrasing wins
     // when mixed with optional unquoted terms.
     score += query.phrases.length * 2;
-    scored.push({ ...record, score: score * (record.isSearchEcho ? 0.1 : 1) });
+    scored.push({
+      ...record,
+      score: score * (accessors.isSearchEcho(record) ? 0.1 : 1),
+    });
   }
   return scored;
+}
+
+export function rankMatches<T extends RankableSearchRecord>(
+  records: readonly T[],
+  query: ParsedQuery,
+  options: { shouldStop?: SearchStopSignal } = {},
+): Array<T & { score: number }> {
+  const candidates: number[] = [];
+  records.forEach((record, index) => {
+    if (
+      !query.phrases.every((phrase) =>
+        matchesPhrase(record.normalizedText, phrase),
+      )
+    ) {
+      return;
+    }
+    if (
+      query.phrases.length === 0 &&
+      !query.terms.some((term) => hasTerm(record, term))
+    ) {
+      return;
+    }
+    candidates.push(index);
+  });
+  return rankRecords(
+    records,
+    candidates,
+    query,
+    tokenRecordAccessors<T>(query.terms),
+    options.shouldStop,
+  );
 }
 
 function dateInRange(
@@ -532,92 +651,173 @@ function projectedTranscriptMessages(input: {
   return withProjectedMessageDates(projected, input.row.sourceIndex);
 }
 
+/** The tool call id of a `messages search` request, if this message is one. */
+function searchToolCallId(message: StoredMessage): string | undefined {
+  const candidate = message as StoredMessage & {
+    message_type?: string;
+    tool_call?: { tool_call_id?: string; name?: string; arguments?: string };
+  };
+  if (
+    candidate.message_type !== "approval_request_message" ||
+    (candidate.tool_call?.name !== "Bash" &&
+      candidate.tool_call?.name !== "exec_command") ||
+    typeof candidate.tool_call.arguments !== "string" ||
+    !/\bmessages\s+search\b/i.test(candidate.tool_call.arguments) ||
+    typeof candidate.tool_call.tool_call_id !== "string"
+  ) {
+    return undefined;
+  }
+  return candidate.tool_call.tool_call_id;
+}
+
+/** The id an echo candidate is matched by, `""` when the shape has none. */
+function echoToolCallId(message: StoredMessage): string | undefined {
+  const candidate = message as StoredMessage & {
+    message_type?: string;
+    tool_call?: { tool_call_id?: string };
+    tool_call_id?: string;
+  };
+  if (candidate.message_type === "approval_request_message") {
+    return candidate.tool_call?.tool_call_id ?? "";
+  }
+  if (candidate.message_type === "tool_return_message") {
+    return candidate.tool_call_id ?? "";
+  }
+  return undefined;
+}
+
+/**
+ * Streams one conversation's messages.jsonl row by row. Each projected message
+ * is matched against the query as it is read; only a match keeps its message,
+ * and every other row keeps just the numbers BM25 reads. The transcript is
+ * never held in memory as a whole, and it is read once.
+ */
 function collectConversationMessages(input: {
   conversationDir: string;
   conversation: LocalConversationSearchRecord;
+  query: ParsedQuery;
+  readRows: (path: string, onRow: (line: string) => void) => void;
   agentId?: string;
   conversationId?: string;
   startDate?: string;
   endDate?: string;
-}): SearchableStoredMessage[] {
-  const { conversation, conversationDir } = input;
+}): SearchRecord[] {
+  const { conversation, conversationDir, query } = input;
   if (input.agentId && conversation.agent_id !== input.agentId) return [];
   if (input.conversationId && conversation.id !== input.conversationId)
     return [];
 
-  const messagesPath = join(conversationDir, "messages.jsonl");
-  const rows = readJsonlFileTolerant<unknown>(messagesPath);
-  if (rows.length === 0) return [];
   const manifest = readJsonFileOrUndefined<LocalTranscriptManifest>(
     join(conversationDir, "manifest.json"),
   );
-  const format = transcriptFormat(manifest, rows);
-  if (!format) return [];
+  let format = transcriptFormatFromManifest(manifest);
+  const records: SearchRecord[] = [];
+  const echoToolCallIds: (string | undefined)[] = [];
+  const searchToolCallIds = new Set<string>();
+  // Rows seen before an unversioned transcript's format is known: headers only,
+  // because the first data row decides it.
+  const undecidedRows: { row: unknown; rowIndex: number }[] = [];
+  let sourceIndex = 0;
 
-  const messages = transcriptMessageRows(rows, format).flatMap((row) =>
-    projectedTranscriptMessages({
-      row,
+  const addRow = (row: unknown, rowIndex: number) => {
+    if (!format) return;
+    const messageRow = transcriptMessageRow(row, rowIndex, format);
+    if (!messageRow) return;
+    for (const message of projectedTranscriptMessages({
+      row: messageRow,
       agentId: conversation.agent_id,
       conversationId: conversation.id,
-    }),
-  );
-  const searchToolCallIds = new Set(
-    messages
-      .filter((message) => {
-        const candidate = message as StoredMessage & {
-          message_type?: string;
-          tool_call?: {
-            tool_call_id?: string;
-            name?: string;
-            arguments?: string;
-          };
-        };
-        return (
-          candidate.message_type === "approval_request_message" &&
-          (candidate.tool_call?.name === "Bash" ||
-            candidate.tool_call?.name === "exec_command") &&
-          typeof candidate.tool_call.arguments === "string" &&
-          /\bmessages\s+search\b/i.test(candidate.tool_call.arguments)
-        );
-      })
-      .map((message) => {
-        const candidate = message as StoredMessage & {
-          tool_call?: { tool_call_id?: string };
-        };
-        return candidate.tool_call?.tool_call_id;
-      })
-      .filter((id): id is string => typeof id === "string"),
-  );
-
-  return messages
-    .filter((message) =>
-      dateInRange(message.date, input.startDate, input.endDate),
-    )
-    .map((message) => {
-      const candidate = message as StoredMessage & {
+    })) {
+      const searchId = searchToolCallId(message);
+      if (searchId !== undefined) searchToolCallIds.add(searchId);
+      if (!dateInRange(message.date, input.startDate, input.endDate)) continue;
+      const tokens = tokenize(searchableText(message));
+      if (tokens.length === 0) continue;
+      const termFrequencies = query.terms.map((term) =>
+        termFrequency(tokens, term),
+      );
+      // Same test `rankMatches` applies to a token record: every phrase, and at
+      // least one term unless the query is phrase-only.
+      const matches =
+        query.phrases.every((phrase) =>
+          matchesPhrase(tokens.join(" "), phrase),
+        ) &&
+        (query.phrases.length > 0 ||
+          termFrequencies.some((frequency) => frequency > 0));
+      const localMessage = message as StoredMessage & {
+        conversation_id?: string;
         message_type?: string;
-        tool_call?: { tool_call_id?: string };
-        tool_call_id?: string;
       };
-      const text = searchableText(message);
-      // One tokenization for both fields: `normalizedText` is defined as
-      // `tokens.join(" ")`, so deriving them separately tokenizes every message
-      // twice on the per-turn path and leaves the contract resting on the two
-      // calls happening to agree.
-      const tokens = tokenize(text);
-      return {
-        message,
-        normalizedText: tokens.join(" "),
-        tokens,
+      records.push({
+        ...(matches ? { message } : {}),
+        date: message.date,
+        conversationId: localMessage.conversation_id,
+        messageType: localMessage.message_type,
+        tokenCount: tokens.length,
+        termFrequencies,
         score: 0,
-        isSearchEcho:
-          (candidate.message_type === "approval_request_message" &&
-            searchToolCallIds.has(candidate.tool_call?.tool_call_id ?? "")) ||
-          (candidate.message_type === "tool_return_message" &&
-            searchToolCallIds.has(candidate.tool_call_id ?? "")),
-      };
-    })
-    .filter((record) => record.tokens.length > 0);
+        isSearchEcho: false,
+      });
+      echoToolCallIds.push(echoToolCallId(message));
+    }
+  };
+
+  const handleRow = (row: unknown) => {
+    const rowIndex = sourceIndex;
+    sourceIndex += 1;
+    if (!format) {
+      if (!isRecord(row) || row.type === "session") {
+        undecidedRows.push({ row, rowIndex });
+        return;
+      }
+      format =
+        "message" in row
+          ? LOCAL_TRANSCRIPT_MESSAGE_FORMAT
+          : LOCAL_TRANSCRIPT_LEGACY_MESSAGE_FORMAT;
+      for (const undecided of undecidedRows) {
+        addRow(undecided.row, undecided.rowIndex);
+      }
+      undecidedRows.length = 0;
+    }
+    addRow(row, rowIndex);
+  };
+
+  input.readRows(join(conversationDir, "messages.jsonl"), (line) => {
+    let row: unknown;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      // One damaged line; the rest of the file is still readable. The row
+      // counter does not advance, so source indexes keep matching the
+      // tolerant read this replaces.
+      return;
+    }
+    handleRow(row);
+  });
+
+  // Echo flags need every tool call id first, and a tool result can precede the
+  // row that names it in the file, so they are assigned after the scan.
+  records.forEach((record, index) => {
+    const toolCallId = echoToolCallIds[index];
+    record.isSearchEcho =
+      toolCallId !== undefined && searchToolCallIds.has(toolCallId);
+  });
+  return records;
+}
+
+/**
+ * {@link rankRecords} over streamed transcript records: the rows that matched
+ * are the candidates, and the rest supply corpus statistics only.
+ */
+function rankStreamedRecords(
+  records: SearchRecord[],
+  query: ParsedQuery,
+): Array<SearchRecord & { score: number }> {
+  const candidates: number[] = [];
+  records.forEach((record, index) => {
+    if (record.message) candidates.push(index);
+  });
+  return rankRecords(records, candidates, query, streamedRecordAccessors);
 }
 
 export function conversationDirectories(storageDir: string): string[] {
@@ -660,6 +860,7 @@ export function searchLocalTranscriptMessages(
     typeof body.start_date === "string" ? body.start_date : undefined;
   const endDate = typeof body.end_date === "string" ? body.end_date : undefined;
   const includeHidden = body.include_hidden === true;
+  const readRows = options.readRows ?? forEachJsonlRow;
 
   const records = conversationDirectories(storageDir).flatMap(
     (conversationDir) => {
@@ -671,6 +872,8 @@ export function searchLocalTranscriptMessages(
       return collectConversationMessages({
         conversationDir,
         conversation,
+        query: parsedQuery,
+        readRows,
         agentId,
         conversationId,
         startDate,
@@ -687,18 +890,20 @@ export function searchLocalTranscriptMessages(
     const latestCurrentUser = records
       .filter(
         (record) =>
-          record.message.conversation_id === options.currentConversationId &&
-          record.message.message_type === "user_message",
+          record.conversationId === options.currentConversationId &&
+          record.messageType === "user_message",
       )
-      .sort((a, b) => b.message.date.localeCompare(a.message.date))[0];
+      .sort((a, b) => b.date.localeCompare(a.date))[0];
     if (latestCurrentUser) latestCurrentUser.isSearchEcho = true;
   }
 
-  return rankMatches(records, parsedQuery)
+  return rankStreamedRecords(records, parsedQuery)
     .sort((a, b) => {
       if (a.score !== b.score) return b.score - a.score;
-      return b.message.date.localeCompare(a.message.date);
+      return b.date.localeCompare(a.date);
     })
     .slice(0, limit)
-    .map((record) => toSearchResult(record.message));
+    .flatMap((record) =>
+      record.message ? [toSearchResult(record.message)] : [],
+    );
 }

@@ -45,6 +45,7 @@ test.each(["end_turn", "error"] as const)(
         agentId: "agent-1",
         conversationId: "conv-1",
         usage: { total_tokens: 42, step_count: 2 },
+        ledgerUsage: () => {},
       }).finished,
     ).toBe(true);
     expect(
@@ -63,6 +64,7 @@ test.each(["end_turn", "error"] as const)(
         runId: "run-1",
         agentId: "agent-1",
         conversationId: "conv-1",
+        ledgerUsage: () => {},
       }).finished,
     ).toBe(false);
 
@@ -164,6 +166,7 @@ test("exhausted deployment recovery emits one audience-safe terminal failure", (
     agentId: "agent-1",
     conversationId: "conv-1",
     error: terminalError,
+    ledgerUsage: () => {},
   });
   emitLoopErrorNotice(socket, runtime, {
     message: errorInfo.message,

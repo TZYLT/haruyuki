@@ -11,10 +11,6 @@ import {
 import { emitLoopErrorNotice } from "./recoverable-notices";
 import type { ListenerTransport } from "./transport";
 import type { TurnFinishTransition, TurnLease } from "./turn-lifecycle";
-import {
-  type ListenerTurnLedgerPayload,
-  recordListenerTurnUsage,
-} from "./turn-usage-record";
 import type { ConversationRuntime } from "./types";
 
 export function buildTurnUsage(usage: Buffers["usage"]): UsageStatistics {
@@ -48,8 +44,15 @@ export function finishListenerTurn(
       "stopReason" | "isTerminal"
     >;
     usage?: UsageStatistics;
-    /** The turn's ledger row; written only once the transition below finished. */
-    ledgerUsage?: ListenerTurnLedgerPayload;
+    /**
+     * The turn's single ledger row.
+     *
+     * Required on purpose: every terminal path — including the ones that end
+     * inside approval recovery — must hand one down, so "the writer was forgotten"
+     * is a compile error rather than a silently missing row. It is invoked here,
+     * once, and only after the transition below reports `finished`.
+     */
+    ledgerUsage: () => void;
   },
 ): TurnFinishTransition {
   const transition = runtime.turnLifecycle.finish(lease, options.stopReason);
@@ -59,17 +62,18 @@ export function finishListenerTurn(
 
   // One ledger row per finished turn. The transition above is the exact-once gate
   // the lifecycle already enforces, so a stale or duplicate finalizer never
-  // reaches this line. Fire and forget: usage is observability, and a dropped row
-  // must never fail the turn that produced it.
-  if (options.ledgerUsage) {
-    recordListenerTurnUsage(options.ledgerUsage).catch((error: unknown) => {
-      debugWarn(
-        "usage",
-        `listener turn usage write failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    });
+  // reaches this line. A sink that throws must not fail the turn either: usage is
+  // observability, and the row is written by `createListenerTurnLedgerSink`, which
+  // already treats a dropped write as a debug line.
+  try {
+    options.ledgerUsage();
+  } catch (error) {
+    debugWarn(
+      "usage",
+      `listener turn usage write failed: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
   }
 
   // Publish the terminal failure before idle can complete the accepted send.

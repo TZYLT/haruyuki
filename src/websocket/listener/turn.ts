@@ -9,7 +9,6 @@ import {
 } from "@/agent/chatgpt-plan-rotation";
 import { getResumeDataFromBackend } from "@/agent/check-approval";
 import { getStreamToolContextId } from "@/agent/message";
-import { SessionStats } from "@/agent/stats";
 import {
   getRetryDelayMs,
   isEmptyResponseRetryable,
@@ -87,7 +86,11 @@ import { setTurnLoopStatus } from "./turn-status";
 import { drainTurnStreamWithEmission } from "./turn-stream";
 import { buildTurnUsage, finishListenerTurn } from "./turn-terminal";
 import { seedInboundUserTranscriptLines } from "./turn-transcript";
-import { accumulateListenerTurnUsage } from "./turn-usage-record";
+import {
+  accumulateListenerTurnUsage,
+  createListenerTurnAccounting,
+  type FinishTurnOptions,
+} from "./turn-usage-record";
 import type { ConversationRuntime, IncomingMessage } from "./types";
 
 export async function handleIncomingMessage(
@@ -175,10 +178,6 @@ async function handleIncomingMessageInner(
   const turnAbortSignal = turnLease.signal;
   let finalizedByThisInvocation = false;
   const buffers = createBuffers(agentId ?? undefined);
-  // The turn's own totals, for the usage ledger: a session-level accumulator that
-  // the drain loop folds into and `turn-usage-record.ts` writes from once.
-  const turnStats = new SessionStats();
-  const turnStartedAtMs = performance.now();
   let turnModel: string | null = null;
   const noteFinalization = (
     transition: ReturnType<typeof finishListenerTurn>,
@@ -186,7 +185,15 @@ async function handleIncomingMessageInner(
     finalizedByThisInvocation ||= transition.finished;
     return transition;
   };
-  const finishTurn = (options: Parameters<typeof finishListenerTurn>[2]) =>
+  // One row per finished turn, with every recovery round folded into the same
+  // totals before it is written.
+  const accounting = createListenerTurnAccounting({
+    agentId: agentId ?? null,
+    conversationId,
+    getModel: () => turnModel,
+    buffers,
+  });
+  const finishTurn = (options: FinishTurnOptions) =>
     noteFinalization(
       finishListenerTurn(runtime, turnLease, {
         ...options,
@@ -203,17 +210,10 @@ async function handleIncomingMessageInner(
         ...(runtime.executionSettings
           ? { usage: buildTurnUsage(buffers.usage) }
           : {}),
-        // Unconditional, unlike the wire `usage` above: every turn gets a row;
-        // only a finished transition writes it, so a stale one records nothing.
-        ledgerUsage: {
-          agentId: agentId ?? null,
-          conversationId,
-          model: turnModel,
-          stopReason: options.stopReason,
-          wallMs: performance.now() - turnStartedAtMs,
-          stats: turnStats,
-          usage: buildTurnUsage(buffers.usage),
-        },
+        // Unconditional, unlike the wire `usage` above: every terminal path gets a
+        // row, and a stale finalizer records nothing because `finishListenerTurn`
+        // only calls the sink after the lifecycle's finished transition.
+        ledgerUsage: accounting.ledgerUsage(options.stopReason),
       }),
     );
   const finishIfInterrupted = (runId?: string | null): boolean => {
@@ -322,6 +322,7 @@ async function handleIncomingMessageInner(
         pendingNormalizationInterruptedToolCallIds,
       onTerminal: noteFinalization,
       getTurnId: () => activeDequeuedBatchId,
+      accounting,
     });
     const {
       sender: turnInputSender,
@@ -366,7 +367,7 @@ async function handleIncomingMessageInner(
       );
       const result = drained.result;
       runId = drained.runId;
-      accumulateListenerTurnUsage(turnStats, buffers, result);
+      accumulateListenerTurnUsage(accounting.stats, buffers, result);
 
       const stopReason = result.stopReason;
       const approvals = result.approvals || [];
@@ -806,6 +807,7 @@ async function handleIncomingMessageInner(
         turnCorrelation,
         processOwnedTurn: msg.processOwnedTurn === true,
         buildSendOptions,
+        recordRecoveryUsage: accounting.recordRecoveryUsage,
       });
       if (approvalResult.kind === "error") {
         const terminalRunId = runId || runtime.activeRunId;
@@ -861,6 +863,7 @@ async function handleIncomingMessageInner(
             agentId,
             conversationId,
             turnId: activeDequeuedBatchId,
+            ledgerUsage: accounting.ledgerUsage,
           }),
         );
         return;

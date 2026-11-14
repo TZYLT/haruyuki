@@ -110,6 +110,7 @@ async function interruptWithQueuedItems(params: {
       runId: "run-1",
       agentId: "agent-1",
       conversationId: "conv-1",
+      ledgerUsage: () => {},
     }).finished,
   ).toBe(true);
   await waitFor(

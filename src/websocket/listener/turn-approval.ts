@@ -4,6 +4,7 @@ import {
   type ApprovalResult,
   executeApprovalBatch,
 } from "@/agent/approval-execution";
+import type { PendingToolCallOutcome } from "@/agent/turn-recovery-policy";
 import { computeDiffPreviews } from "@/helpers/diff-preview";
 import { formatPermissionDenial } from "@/permissions/format-denial";
 import type { PermissionModeState } from "@/tools/permission-mode-state";
@@ -38,6 +39,11 @@ import {
   normalizeExecutionResultsForInterruptParity,
 } from "./interrupts";
 import {
+  appendPendingToolCallResult,
+  appendPendingToolCallStart,
+  type PendingToolCallResult,
+} from "./pending-tool-calls";
+import {
   createLifecycleMessageBase,
   emitCanonicalMessageDelta,
   emitDequeuedUserMessage,
@@ -62,6 +68,7 @@ import {
 } from "./turn-input-state";
 import type { TurnLease } from "./turn-lifecycle";
 import { setTurnLoopStatus } from "./turn-status";
+import type { ListenerTurnUsageRecorder } from "./turn-usage-record";
 import type { ConversationRuntime } from "./types";
 
 type ApprovalTransportOpenResult = "open" | "interrupted";
@@ -165,12 +172,21 @@ export async function handleApprovalStop(params: {
   buildSendOptions: () => Parameters<
     typeof sendApprovalContinuationWithRetry
   >[2];
+  /**
+   * The turn owner's usage accumulator.
+   *
+   * A pre-stream approval conflict resolves by draining a recovery stream; that
+   * spend belongs to this same turn, so it is forwarded rather than dropped.
+   */
+  recordRecoveryUsage?: ListenerTurnUsageRecorder;
   dependencies?: {
     classifyApprovals?: typeof classifyApprovalsWithSuggestions;
     executeApprovalBatch?: typeof executeApprovalBatch;
     ensureSecretsHydrated?: typeof ensureSecretsHydratedForAgent;
     sendApprovalContinuation?: typeof sendApprovalContinuationWithRetry;
     waitForApprovalTransportOpen?: WaitForApprovalTransportOpen;
+    appendPendingToolCallStart?: typeof appendPendingToolCallStart;
+    appendPendingToolCallResult?: typeof appendPendingToolCallResult;
   };
 }): Promise<ApprovalBranchResult> {
   const {
@@ -203,6 +219,10 @@ export async function handleApprovalStop(params: {
     dependencies?.sendApprovalContinuation ?? sendApprovalContinuationWithRetry;
   const waitForTransportOpen =
     dependencies?.waitForApprovalTransportOpen ?? waitForApprovalTransportOpen;
+  const recordToolCallStart =
+    dependencies?.appendPendingToolCallStart ?? appendPendingToolCallStart;
+  const recordToolCallResult =
+    dependencies?.appendPendingToolCallResult ?? appendPendingToolCallResult;
 
   if (approvals.length === 0) {
     return {
@@ -522,6 +542,7 @@ export async function handleApprovalStop(params: {
   };
 
   let executionResults: Awaited<ReturnType<typeof executeApprovalBatch>>;
+  let startRowsRecorded = false;
   try {
     if (agentId) {
       await ensureSecretsHydrated(runtime.listener, agentId);
@@ -529,15 +550,41 @@ export async function handleApprovalStop(params: {
     if (shouldInterrupt()) {
       return interruptTermination();
     }
-    executionResults = await executeApprovals(decisions, undefined, {
-      toolContextId: turnToolContextId ?? undefined,
-      abortSignal,
-      onStreamingOutput: emitToolExecutionOutput,
-      workingDirectory: turnWorkingDirectory,
-      parentScope:
-        agentId && conversationId ? { agentId, conversationId } : undefined,
-      onFileWrite,
+    // Intent before side effect: every approved call gets a durable `start` row
+    // first (`docs/51-6` §4.3). If that record cannot be made, the batch must
+    // not run at all — a missing start row would turn a crash window into
+    // "looks like it never began", which is the double-execution path.
+    const startWriteError = await recordApprovedToolCallStarts({
+      decisions: approvedDecisions,
+      conversationId,
+      agentId,
+      runId: executionRunId,
+      appendStart: recordToolCallStart,
     });
+    if (startWriteError) {
+      executionResults = buildUnstartedToolCallResults(
+        decisions,
+        startWriteError,
+      );
+    } else {
+      startRowsRecorded = true;
+      executionResults = await executeApprovals(decisions, undefined, {
+        toolContextId: turnToolContextId ?? undefined,
+        abortSignal,
+        onStreamingOutput: emitToolExecutionOutput,
+        workingDirectory: turnWorkingDirectory,
+        parentScope:
+          agentId && conversationId ? { agentId, conversationId } : undefined,
+        onFileWrite,
+      });
+      await recordToolCallResults({
+        decisions,
+        results: executionResults,
+        runId: executionRunId,
+        abortSignal,
+        appendResult: recordToolCallResult,
+      });
+    }
   } catch (error) {
     // Execution threw before results exist, so the normal finished-events
     // emission below never runs. Close the client_tool_start lifecycle
@@ -548,6 +595,16 @@ export async function handleApprovalStop(params: {
     // an interrupt is in flight (the interrupt path emits finished events
     // from the interrupted-results cache).
     emitToolExecutionOutput.flush();
+    if (startRowsRecorded) {
+      // The side effects may have happened. A result row that is missing or
+      // wrong only lowers the next recovery's precision; it stays conservative.
+      await recordInterruptedToolCallResults({
+        decisions,
+        runId: executionRunId,
+        abortSignal,
+        appendResult: recordToolCallResult,
+      });
+    }
     if (!shouldInterrupt()) {
       emitToolExecutionAbortedEvents(socket, runtime, {
         toolCallIds: lastExecutingToolCallIds,
@@ -651,6 +708,9 @@ export async function handleApprovalStop(params: {
       socket,
       runtime,
       turnLease,
+      params.recordRecoveryUsage
+        ? { recordUsage: params.recordRecoveryUsage }
+        : undefined,
     );
   } catch (error) {
     if (shouldInterrupt()) {
@@ -722,4 +782,133 @@ export async function handleApprovalStop(params: {
     lastNeedsUserInputToolCallIds,
     lastApprovalContinuationAccepted: true,
   };
+}
+// ── Pending tool-call evidence (`docs/51-6` §4) ─────────────────────
+
+/**
+ * Record one `start` row per approved call, in batch order, before
+ * `executeApprovals` runs. Returns the first failure instead of throwing so the
+ * caller can turn it into a tool error rather than a half-executed batch: after
+ * a failure nothing in this batch runs.
+ */
+async function recordApprovedToolCallStarts(params: {
+  decisions: Array<Extract<Decision, { type: "approve" }>>;
+  conversationId: string;
+  agentId: string | undefined;
+  runId: string | undefined;
+  appendStart: typeof appendPendingToolCallStart;
+}): Promise<Error | null> {
+  for (const decision of params.decisions) {
+    try {
+      await params.appendStart({
+        runId: params.runId ?? "",
+        toolCallId: decision.approval.toolCallId,
+        toolName: decision.approval.toolName,
+        conversationId: params.conversationId,
+        agentId: params.agentId ?? "",
+      });
+    } catch (error) {
+      return error instanceof Error ? error : new Error(String(error));
+    }
+  }
+  return null;
+}
+
+/**
+ * A batch whose start row could not be written never executes. Its approved
+ * calls surface as tool errors so the model learns the calls did not run,
+ * instead of the turn failing with no explanation.
+ */
+function buildUnstartedToolCallResults(
+  decisions: Decision[],
+  error: Error,
+): ApprovalResult[] {
+  return decisions.map((decision) =>
+    decision.type === "deny"
+      ? {
+          type: "approval" as const,
+          tool_call_id: decision.approval.toolCallId,
+          approve: false as const,
+          reason: decision.reason,
+        }
+      : {
+          type: "tool" as const,
+          tool_call_id: decision.approval.toolCallId,
+          tool_return: `Error: tool call was not executed because the harness could not record its start (${error.message}).`,
+          status: "error" as const,
+        },
+  );
+}
+
+/** Map each executed call's outcome onto the ledger's `result` row (§4.2). */
+async function recordToolCallResults(params: {
+  decisions: Decision[];
+  results: ApprovalResult[];
+  runId: string | undefined;
+  abortSignal: AbortSignal;
+  appendResult: typeof appendPendingToolCallResult;
+}): Promise<void> {
+  const resultByToolCallId = new Map(
+    params.results.map((result) => [result.tool_call_id, result] as const),
+  );
+  for (const decision of params.decisions) {
+    const outcome: PendingToolCallOutcome =
+      decision.type === "deny"
+        ? "denied"
+        : outcomeFromExecutionResult(
+            resultByToolCallId.get(decision.approval.toolCallId),
+            params.abortSignal.aborted,
+          );
+    await appendToolCallResultSafely(params.appendResult, {
+      runId: params.runId ?? "",
+      toolCallId: decision.approval.toolCallId,
+      outcome,
+    });
+  }
+}
+
+/** Outcomes for a batch that threw or was interrupted mid-flight. */
+async function recordInterruptedToolCallResults(params: {
+  decisions: Decision[];
+  runId: string | undefined;
+  abortSignal: AbortSignal;
+  appendResult: typeof appendPendingToolCallResult;
+}): Promise<void> {
+  const approvedOutcome: PendingToolCallOutcome = params.abortSignal.aborted
+    ? "cancelled"
+    : "error";
+  for (const decision of params.decisions) {
+    await appendToolCallResultSafely(params.appendResult, {
+      runId: params.runId ?? "",
+      toolCallId: decision.approval.toolCallId,
+      outcome: decision.type === "deny" ? "denied" : approvedOutcome,
+    });
+  }
+}
+
+function outcomeFromExecutionResult(
+  result: ApprovalResult | undefined,
+  aborted: boolean,
+): PendingToolCallOutcome {
+  if (result?.type === "tool" && result.status === "success") return "ok";
+  if (aborted) return "cancelled";
+  return "error";
+}
+
+/**
+ * §4.3: a failed result write must not roll back the side effect and must not be
+ * hidden — it only reduces the next recovery's precision, which stays deny.
+ */
+async function appendToolCallResultSafely(
+  appendResult: typeof appendPendingToolCallResult,
+  entry: PendingToolCallResult,
+): Promise<void> {
+  try {
+    await appendResult(entry);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.warn(
+      `[pending-tool-calls] could not record result for ${entry.toolCallId}: ${detail}`,
+    );
+  }
 }

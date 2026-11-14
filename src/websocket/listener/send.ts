@@ -54,6 +54,7 @@ import {
 import { createTurnInputState } from "./turn-input-state";
 import type { TurnLease } from "./turn-lifecycle";
 import { setTurnLoopStatus } from "./turn-status";
+import type { ListenerTurnUsageRecorder } from "./turn-usage-record";
 import type { ConversationRuntime } from "./types";
 
 const ACTIVE_BLOCKING_RUN_STATUSES = new Set(["created", "running"]);
@@ -306,6 +307,13 @@ export async function resolveStaleApprovals(
     prepareToolExecutionContext?: typeof prepareToolExecutionContextForScope;
     sendApprovalContinuation?: typeof sendApprovalContinuationWithRetry;
     drainRecoveryStream?: typeof drainRecoveryStreamWithEmission;
+    /**
+     * The owning turn's usage sink, injected by the caller that owns the turn.
+     *
+     * A recovery drain is part of that turn, so its spend is folded into the same
+     * accumulator instead of being dropped when the recovery round returns.
+     */
+    recordUsage?: ListenerTurnUsageRecorder;
   } = {},
 ): Promise<Awaited<ReturnType<typeof drainRecoveryStreamWithEmission>> | null> {
   if (!runtime.agentId) return null;
@@ -531,6 +539,7 @@ export async function resolveStaleApprovals(
           conversationId: recoveryConversationId,
           turnLease,
           turnCorrelation: recoveryTurnCorrelation,
+          recordUsage: deps.recordUsage,
         },
       );
       assertCurrentTurnLease();
@@ -567,6 +576,7 @@ export async function sendMessageStreamWithRetry(
   socket: ListenerTransport,
   runtime: ConversationRuntime,
   turnLease: TurnLease,
+  recordUsage?: ListenerTurnUsageRecorder,
 ): Promise<Awaited<ReturnType<typeof sendMessageStream>>> {
   const abortSignal = turnLease.signal;
   let transientRetries = 0;
@@ -631,7 +641,9 @@ export async function sendMessageStreamWithRetry(
         ) {
           preStreamRecoveryAttempts++;
           try {
-            await resolveStaleApprovals(runtime, socket, turnLease);
+            await resolveStaleApprovals(runtime, socket, turnLease, {
+              recordUsage,
+            });
             continue;
           } catch (_recoveryError) {
             if (abortSignal.aborted) throw new Error("Cancelled by user");
@@ -762,6 +774,13 @@ export async function sendApprovalContinuationWithRetry(
   turnLease: TurnLease,
   retryOptions: {
     allowApprovalRecovery?: boolean;
+    /**
+     * The owning turn's usage sink.
+     *
+     * A recovery drain this call triggers belongs to the same turn, so the actor
+     * that owns the turn hands its accumulator down or the recovered spend is lost.
+     */
+    recordUsage?: ListenerTurnUsageRecorder;
   } = {},
 ): Promise<ApprovalContinuationSendResult> {
   const abortSignal = turnLease.signal;
@@ -832,6 +851,7 @@ export async function sendApprovalContinuationWithRetry(
             runtime,
             socket,
             turnLease,
+            { recordUsage: retryOptions.recordUsage },
           );
           if (drainResult) {
             return { kind: "terminal", drainResult };

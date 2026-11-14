@@ -171,6 +171,7 @@ describe("listener interrupt queue handoff", () => {
         socket,
         agentId: requireFixture(scopes[0]).agentId,
         conversationId: requireFixture(scopes[0]).conversationId,
+        ledgerUsage: () => {},
       });
       const later = target.turnLifecycle.begin({
         origin: "message",
@@ -341,6 +342,7 @@ describe("listener interrupt queue handoff", () => {
         runId: "run-old",
         agentId: "agent-1",
         conversationId: "conv-1",
+        ledgerUsage: () => {},
       }).finished,
     ).toBe(true);
 
@@ -419,6 +421,7 @@ describe("listener interrupt queue handoff", () => {
         runId: "run-target",
         agentId: null,
         conversationId: "conv-null-owner",
+        ledgerUsage: () => {},
       }).finished,
     ).toBe(true);
     expect(runtime.turnLifecycle.kind).toBe("cancelling");
@@ -473,6 +476,7 @@ describe("listener interrupt queue handoff", () => {
         runId: "run-api",
         agentId: null,
         conversationId: "conv-api",
+        ledgerUsage: () => {},
       }).finished,
     ).toBe(true);
     await waitFor(() => runtime.turnLifecycle.kind === "idle");

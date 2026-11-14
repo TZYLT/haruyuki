@@ -690,6 +690,57 @@ describe("compaction protocol", () => {
     }
   });
 
+  test("a backend that cannot be resolved answers an error instead of going silent", async () => {
+    // The resolution used to run outside any catch inside a detached task: its
+    // rejection reached no caller, so the client waited forever for a response.
+    // Each command must settle in its own shape, with the request id it sent.
+    const sent: Record<string, unknown>[] = [];
+    const tasks: Promise<void>[] = [];
+    const context = {
+      socket: {} as WebSocket,
+      safeSocketSend: (_socket: WebSocket, payload: unknown) => {
+        sent.push(payload as Record<string, unknown>);
+        return true;
+      },
+      runDetachedListenerTask: (_name: string, task: () => Promise<void>) => {
+        tasks.push(task());
+      },
+      resolveBackend: () => {
+        throw new Error("backend resolution exploded");
+      },
+    };
+    const commands: Record<string, unknown>[] = [
+      {
+        type: "compaction_prepare",
+        request_id: "u1",
+        conversation_id: "conv-1",
+      },
+      {
+        type: "compaction_commit",
+        request_id: "u2",
+        conversation_id: "conv-1",
+        prepare_id: "p1",
+      },
+      {
+        type: "compaction_cancel",
+        request_id: "u3",
+        conversation_id: "conv-1",
+        prepare_id: "p1",
+      },
+    ];
+
+    for (const command of commands) {
+      expect(handleCompactionProtocolCommand(command, context)).toBe(true);
+      await Promise.all(tasks.splice(0));
+      expect(sent.at(-1)).toMatchObject({
+        type: `${String(command.type)}_response`,
+        request_id: command.request_id,
+        success: false,
+        error: "backend resolution exploded",
+      });
+    }
+  });
+
   test("the handler ignores commands outside the family", () => {
     const harness = protocolHarness();
     expect(
