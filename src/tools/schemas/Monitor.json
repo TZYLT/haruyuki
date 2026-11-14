@@ -20,6 +20,15 @@
       "type": "string",
       "description": "Shell command or script. Each stdout line is an event; exit ends the watch."
     },
+    "script": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Plain JavaScript body that runs once for the watch's lifetime. It uses emit(value) to raise an event, await sleep(ms) to wait, and the globals args, tools and log. Returning ends the watch as completed; throwing ends it as failed. Each emit is one event. Cannot be combined with command or ws."
+    },
+    "args": {
+      "type": "object",
+      "description": "Value exposed to the script as the args global. Only for script."
+    },
     "ws": {
       "type": "object",
       "properties": {
@@ -36,7 +45,7 @@
       },
       "required": ["url"],
       "additionalProperties": false,
-      "description": "WebSocket to open. Each text frame is an event; binary frames are reported as a placeholder line. Socket close ends the watch. Cannot be combined with command."
+      "description": "WebSocket to open. Each text frame is an event; binary frames are reported as a placeholder line. Socket close ends the watch. Cannot be combined with command or script."
     }
   },
   "required": ["description"],

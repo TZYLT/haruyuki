@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { buildParentMemoryNote } from "@/agent/parent-memory-note";
 import type { SubagentConfig, SubagentResult } from "@/agent/subagents";
 import { spawnSubagentProcess } from "@/agent/subagents/subagent-process";
 import {
@@ -11,12 +12,22 @@ import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { runClaudeTurn } from "./claude-stream-session";
 import { runCodexTurn } from "./codex-app-server";
 import {
+  createExternalTaskEventListeners,
+  type ExternalWorkerListeners,
+} from "./external-tool-call";
+import {
   captureNativeSession,
+  type NativeSessionSource,
   rememberNativeSession,
   reportNativeSessionCaptureFailure,
 } from "./native-session-capture";
+import { runOpenCodeTurn } from "./opencode-session";
 
-export const EXTERNAL_CODING_AGENT_TYPES = ["claude-code", "codex"] as const;
+export const EXTERNAL_CODING_AGENT_TYPES = [
+  "claude-code",
+  "codex",
+  "opencode",
+] as const;
 export type ExternalCodingAgentType =
   (typeof EXTERNAL_CODING_AGENT_TYPES)[number];
 
@@ -45,8 +56,21 @@ export interface ExternalCodingAgentRunOptions {
   resumeSessionId?: string;
   cwd?: string;
   mcpReminder?: string;
+  /**
+   * Parent-memory pointer to merge into the external CLI's system prompt.
+   * Defaults to `buildParentMemoryNote(parentAgentId)` — resolved lazily so a
+   * caller that already built the note can pass it through unchanged.
+   */
+  parentMemoryNote?: string;
   signal?: AbortSignal;
   onStarted?: (agentId: string) => void;
+  /**
+   * Task output file: when set, the worker's tool calls, tool results and
+   * text are appended to its `.jsonl` event sidecar.
+   */
+  outputFile?: string;
+  /** Explicit progress hooks; overrides the task-event listeners. */
+  listeners?: ExternalWorkerListeners;
 }
 
 export interface ExternalCodingAgentCommand {
@@ -76,7 +100,9 @@ export interface ExternalCodingAgentProcessResult {
 }
 
 export interface ExternalCodingAgentDependencies {
+  runClaudeTurn?: typeof runClaudeTurn;
   runCodexTurn?: typeof runCodexTurn;
+  runOpenCodeTurn?: typeof runOpenCodeTurn;
   runProcess?: (
     command: ExternalCodingAgentCommand,
     options: {
@@ -103,9 +129,26 @@ export function isExternalCodingAgentType(
 const EXTERNAL_AGENT_ID_PREFIXES: Record<ExternalCodingAgentType, string> = {
   "claude-code": "claude_",
   codex: "codex_",
+  opencode: "opencode_",
 };
 const NATIVE_SESSION_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** OpenCode's own session IDs, e.g. `ses_abc123` (not a UUID). */
+const OPENCODE_SESSION_ID_PATTERN = /^ses_[A-Za-z0-9]+$/;
+
+/**
+ * Native transcript source for each worker. Capture only reads a file when the
+ * worker writes one (see `findNativeSessionPath`); OpenCode keeps its sessions
+ * in its own store, so its entry resolves to nothing today.
+ */
+export const NATIVE_SESSION_SOURCES: Record<
+  ExternalCodingAgentType,
+  NativeSessionSource
+> = {
+  "claude-code": "claude_code",
+  codex: "codex",
+  opencode: "opencode",
+};
 
 export function formatExternalCodingAgentId(
   type: ExternalCodingAgentType,
@@ -122,7 +165,11 @@ export function parseExternalCodingAgentId(
     const prefix = EXTERNAL_AGENT_ID_PREFIXES[type];
     if (agentId.startsWith(prefix)) {
       const sessionId = agentId.slice(prefix.length);
-      if (NATIVE_SESSION_ID_PATTERN.test(sessionId)) {
+      const pattern =
+        type === "opencode"
+          ? OPENCODE_SESSION_ID_PATTERN
+          : NATIVE_SESSION_ID_PATTERN;
+      if (pattern.test(sessionId)) {
         return { type, sessionId };
       }
     }
@@ -194,12 +241,43 @@ export async function resolveExternalCodingAgentMcpReminder(
   );
 }
 
+/**
+ * Join system-prompt fragments that must coexist in one slot.
+ *
+ * Both the MCP inheritance reminder and the parent-memory note are extra
+ * developer instructions; neither may replace the other, and a CLI accepts a
+ * single appended system prompt. Empty fragments drop out so an absent part
+ * cannot leave a dangling separator.
+ */
+export function mergeSystemPromptParts(
+  ...parts: Array<string | undefined>
+): string | undefined {
+  const merged = parts
+    .map((part) => part?.trim() ?? "")
+    .filter((part) => part.length > 0)
+    .join("\n\n");
+  return merged || undefined;
+}
+
 export function buildExternalCodingAgentCommand(
   options: Pick<
     ExternalCodingAgentRunOptions,
-    "type" | "prompt" | "model" | "resumeSessionId" | "cwd" | "mcpReminder"
+    | "type"
+    | "prompt"
+    | "model"
+    | "resumeSessionId"
+    | "cwd"
+    | "mcpReminder"
+    | "parentMemoryNote"
   >,
 ): ExternalCodingAgentCommand {
+  if (options.type === "opencode") {
+    // OpenCode is never a one-shot CLI here: D-09a1 spawns and owns the
+    // `opencode serve` process, and turns go over its loopback HTTP API.
+    throw new Error(
+      "opencode runs through the managed OpenCode server, not a CLI command",
+    );
+  }
   if (options.type === "claude-code") {
     const args = [
       "--print",
@@ -217,8 +295,12 @@ export function buildExternalCodingAgentCommand(
     if (options.resumeSessionId) {
       args.push("--resume", options.resumeSessionId);
     }
-    if (options.mcpReminder) {
-      args.push("--append-system-prompt", options.mcpReminder);
+    const systemPrompt = mergeSystemPromptParts(
+      options.parentMemoryNote,
+      options.mcpReminder,
+    );
+    if (systemPrompt) {
+      args.push("--append-system-prompt", systemPrompt);
     }
     return { executable: "claude", args, stdin: options.prompt };
   }
@@ -387,7 +469,27 @@ export async function runExternalCodingAgent(
         conversationId: options.parentConversationId,
       }
     : undefined;
-  const source = options.type === "claude-code" ? "claude_code" : "codex";
+  const source = NATIVE_SESSION_SOURCES[options.type];
+  // The external CLI is a separate product with its own memory; the only
+  // discoverable link to the spawning harness agent is this pointer. It shares
+  // the appended-system-prompt slot with the MCP inheritance reminder, so the
+  // two are merged rather than one replacing the other.
+  const parentMemoryNote =
+    options.parentMemoryNote ?? buildParentMemoryNote(options.parentAgentId);
+  const systemPromptAddition = mergeSystemPromptParts(
+    parentMemoryNote,
+    options.mcpReminder,
+  );
+  // Without an output file there is no event log to append to, so the worker
+  // runs exactly as before: no listeners, no recordTaskEvent calls.
+  const listeners =
+    options.listeners ??
+    (options.outputFile
+      ? createExternalTaskEventListeners(
+          options.outputFile,
+          options.parentAgentId,
+        )
+      : undefined);
   const capture = (result: SubagentResult): SubagentResult => {
     const sessionId = result.runtimeSessionId ?? options.resumeSessionId;
     if (scope && sessionId) {
@@ -409,6 +511,42 @@ export async function runExternalCodingAgent(
       durationMs: Date.now() - startedAt,
     };
   }
+  if (options.type === "opencode") {
+    // No CLI and no auth probe: the managed server (D-09a1) owns startup, and
+    // the turn itself is the only authority on whether OpenCode can answer.
+    // OpenCode persists its native session itself, so transcript capture is a
+    // no-op for this source until it exposes a tail-able file.
+    try {
+      return capture(
+        await (deps.runOpenCodeTurn ?? runOpenCodeTurn)(
+          {
+            prompt: options.prompt,
+            parentAgentId: options.parentAgentId,
+            cwd,
+            model: options.model,
+            mcpReminder: systemPromptAddition,
+            signal: options.signal,
+            resumeSessionId: options.resumeSessionId,
+            listeners,
+            onStarted: (sessionId) =>
+              options.onStarted?.(
+                formatExternalCodingAgentId("opencode", sessionId),
+              ),
+          },
+          { env },
+        ),
+      );
+    } catch (error) {
+      return capture({
+        agentId: options.parentAgentId,
+        model: options.model,
+        report: "",
+        success: false,
+        error: normalizeError(error),
+        durationMs: Date.now() - startedAt,
+      });
+    }
+  }
   if (options.type === "codex") {
     try {
       const preflight = await (deps.runPreflight ?? defaultRunPreflight)(
@@ -428,9 +566,10 @@ export async function runExternalCodingAgent(
             parentAgentId: options.parentAgentId,
             cwd,
             model: options.model,
-            mcpReminder: options.mcpReminder,
+            mcpReminder: systemPromptAddition,
             signal: options.signal,
             resumeThreadId: options.resumeSessionId,
+            listeners,
             onStarted: (threadId) => {
               if (scope && !options.resumeSessionId)
                 rememberNativeSession("codex", threadId, scope);
@@ -469,23 +608,24 @@ export async function runExternalCodingAgent(
         formatExternalCodingAgentId("claude-code", sessionId),
       );
       return capture(
-        await runClaudeTurn(
+        await (deps.runClaudeTurn ?? runClaudeTurn)(
           {
             prompt: options.prompt,
             parentAgentId: options.parentAgentId,
             cwd,
             model: options.model,
-            mcpReminder: options.mcpReminder,
+            mcpReminder: systemPromptAddition,
             signal: options.signal,
             resumeSessionId: options.resumeSessionId,
             sessionId,
+            listeners,
           },
           { env },
         ),
       );
     }
     const result = await (deps.runProcess ?? runProcess)(
-      buildExternalCodingAgentCommand({ ...options, cwd }),
+      buildExternalCodingAgentCommand({ ...options, cwd, parentMemoryNote }),
       { cwd, env, signal: options.signal },
     );
     if (result.exitCode !== 0) {

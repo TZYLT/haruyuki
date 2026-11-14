@@ -13,16 +13,22 @@ import { WebSocketServer } from "ws";
 import { runWithRuntimeContext } from "@/runtime-context";
 import {
   executeTool,
+  getExecutionContextById,
   prepareToolExecutionContextForSpecificTools,
   releaseToolExecutionContext,
 } from "@/tools/manager";
 import MonitorSchema from "@/tools/schemas/Monitor.json";
+import {
+  deferToolContextRelease,
+  setRetainedContextReleaser,
+} from "@/tools/tool-context-retention";
 import { TOOLSET_CATALOG } from "@/tools/toolset-catalog";
 import {
   clearPendingMessages,
   type QueuedMessage,
   setMessageQueueAdder,
 } from "@/utils/message-queue-bridge";
+import { buildBackgroundProcessSnapshot } from "@/websocket/listener/background-process-snapshot";
 import {
   MONITOR_OUTPUT_FILE_BYTES,
   monitor,
@@ -93,6 +99,9 @@ describe("Monitor", () => {
     backgroundProcesses.clear();
     setMessageQueueAdder(null);
     clearPendingMessages();
+    // manager.ts installs the production releaser at import; put an equivalent
+    // one back so the rest of the worker keeps the real deferral behavior.
+    setRetainedContextReleaser((id) => releaseToolExecutionContext(id));
     if (previousScratchpad === undefined) {
       delete process.env.HARUYUKI_SCRATCHPAD;
     } else {
@@ -668,6 +677,255 @@ describe("Monitor", () => {
     expect(backgroundProcesses.get("monitor_exit")).toMatchObject({
       status: "failed",
       completionNotificationSuppressed: true,
+    });
+  });
+
+  describe("script source", () => {
+    let contextId: string;
+
+    // A script runs over the launching turn's tool snapshot, so the launch
+    // needs a real prepared context rather than a bare id.
+    beforeEach(async () => {
+      const prepared = await prepareToolExecutionContextForSpecificTools(
+        ["Monitor"],
+        {},
+      );
+      contextId = prepared.contextId;
+    });
+
+    afterEach(() => {
+      releaseToolExecutionContext(contextId);
+    });
+
+    function startScript(
+      script: string,
+      extra: {
+        timeout_ms?: number;
+        persistent?: boolean;
+        args?: unknown;
+        parentScope?: { agentId: string; conversationId: string };
+      } = {},
+    ) {
+      return runWithRuntimeContext({ toolContextId: contextId }, () =>
+        monitor({ description: "script watch", script, ...extra }),
+      );
+    }
+
+    function completionsFor(taskId: string): QueuedMessage[] {
+      return queuedMessages.filter(
+        (message) =>
+          message.text.includes(`<task-id>${taskId}</task-id>`) &&
+          message.text.includes("<status>"),
+      );
+    }
+
+    test("the schema documents the script source and its args", () => {
+      expect(MonitorSchema.properties.script).toMatchObject({
+        type: "string",
+        minLength: 1,
+      });
+      expect(MonitorSchema.properties.script.description).toContain("emit");
+      expect(MonitorSchema.properties.args).toMatchObject({ type: "object" });
+      expect(MonitorSchema.properties.ws.description).toContain(
+        "command or script",
+      );
+      // "Exactly one source" is a runtime rule, not a schema combinator: the
+      // reference schema has no oneOf and existing callers rely on that.
+      expect(MonitorSchema).not.toHaveProperty("oneOf");
+    });
+
+    test("requires exactly one source and a non-empty script", async () => {
+      await expect(
+        monitor({
+          description: "two sources",
+          command: "echo hi",
+          script: "1",
+        }),
+      ).rejects.toThrow("exactly one");
+      await expect(
+        monitor({
+          description: "two sources",
+          ws: { url: "wss://example.com" },
+          script: "1",
+        }),
+      ).rejects.toThrow("exactly one");
+      await expect(monitor({ description: "no source" })).rejects.toThrow(
+        "exactly one",
+      );
+      await expect(
+        monitor({ description: "blank script", script: "   \n " }),
+      ).rejects.toThrow("must not be empty");
+      await expect(
+        monitor({ description: "bad script", script: 42 as unknown as string }),
+      ).rejects.toThrow("must be a string");
+      await expect(
+        monitor({
+          description: "args on command",
+          command: "echo hi",
+          args: {},
+        }),
+      ).rejects.toThrow("only for a script");
+    });
+
+    test("needs the turn's tool context", async () => {
+      await expect(
+        runWithRuntimeContext({}, () =>
+          monitor({ description: "no context", script: "return 1" }),
+        ),
+      ).rejects.toThrow("needs the turn's tool context.");
+      expect(backgroundProcesses.size).toBe(0);
+    });
+
+    test("runs the script and reports one completion with its output", async () => {
+      const result = await startScript(
+        'emit({ note: args.note }); await sleep(5); return "done";',
+        { timeout_ms: 5000, args: { note: "first event" } },
+      );
+
+      expect(result.timeoutMs).toBe(5000);
+      expect(result.content[0]?.text).toContain(
+        `Monitor started (task ${result.taskId}, timeout 5000ms)`,
+      );
+      await waitFor(
+        () => backgroundProcesses.get(result.taskId)?.status === "completed",
+      );
+
+      // One emit, one event, plus exactly one completion notification.
+      const completions = completionsFor(result.taskId);
+      expect(completions).toHaveLength(1);
+      const completion = completions[0];
+      if (!completion) throw new Error("missing completion notification");
+      expect(completion.text).toContain("<status>completed</status>");
+      expect(completion.text).toContain(
+        'Monitor "script watch" script finished',
+      );
+      const outputFile = outputFileOf(result);
+      expect(completion.text).toContain(
+        `Full transcript available at: ${outputFile}`,
+      );
+      expect(
+        queuedMessages.filter((message) =>
+          message.text.includes("Monitor event"),
+        ),
+      ).toHaveLength(1);
+      expect(
+        queuedMessages.some((message) => message.text.includes("first event")),
+      ).toBe(true);
+
+      const output = readFileSync(outputFile, "utf8");
+      expect(output).toContain("first event");
+      expect(output).toContain("[result] done");
+    });
+
+    test("a script error finishes the monitor as failed, once", async () => {
+      const result = await startScript(
+        'emit("before"); throw new Error("boom");',
+        { timeout_ms: 5000 },
+      );
+
+      await waitFor(
+        () => backgroundProcesses.get(result.taskId)?.status === "failed",
+      );
+      const completions = completionsFor(result.taskId);
+      expect(completions).toHaveLength(1);
+      const completion = completions[0];
+      if (!completion) throw new Error("missing completion notification");
+      expect(completion.text).toContain("<status>failed</status>");
+      expect(completion.text).toContain("script failed (exit 1)");
+      expect(readFileSync(outputFileOf(result), "utf8")).toContain(
+        "[error] Error: boom",
+      );
+    });
+
+    test("the deadline queues a timeout event and fails without a second notice", async () => {
+      const result = await startScript("await sleep(5000); return 1;", {
+        timeout_ms: 1000,
+      });
+
+      await waitFor(
+        () => backgroundProcesses.get(result.taskId)?.status === "failed",
+        6000,
+      );
+      await waitFor(() =>
+        queuedMessages.some((message) =>
+          message.text.includes("Monitor timed out after 1000ms"),
+        ),
+      );
+      // The deadline owns the outcome; the completion notice stays suppressed.
+      expect(completionsFor(result.taskId)).toHaveLength(0);
+      // The stop finalizes the entry before the unwinding run writes its line.
+      await waitFor(() =>
+        readFileSync(outputFileOf(result), "utf8").includes(
+          "[error] timeout after 1000ms",
+        ),
+      );
+    });
+
+    test("TaskStop fails the script and does not notify", async () => {
+      const result = await startScript("await sleep(60000); return 1;", {
+        timeout_ms: 1000,
+        persistent: true,
+      });
+
+      expect(await task_stop({ task_id: result.taskId })).toEqual({
+        killed: true,
+      });
+      await waitFor(() =>
+        readFileSync(outputFileOf(result), "utf8").includes(
+          "Monitor stopped via TaskStop",
+        ),
+      );
+      await Bun.sleep(100);
+      expect(backgroundProcesses.get(result.taskId)?.status).toBe("failed");
+      expect(completionsFor(result.taskId)).toHaveLength(0);
+      expect(
+        queuedMessages.filter((message) =>
+          message.text.includes("Monitor event"),
+        ),
+      ).toHaveLength(0);
+    });
+
+    test("appears in the background process snapshot as a script source", async () => {
+      const scope = { agentId: "agent-script", conversationId: "conv-script" };
+      const result = await startScript("await sleep(60000); return 1;", {
+        timeout_ms: 1000,
+        persistent: true,
+        parentScope: scope,
+      });
+
+      try {
+        const entry = buildBackgroundProcessSnapshot(
+          scope.agentId,
+          scope.conversationId,
+        ).find((summary) => summary.process_id === result.taskId);
+        expect(entry).toMatchObject({
+          kind: "monitor",
+          source: "script",
+          description: "script watch",
+          persistent: true,
+          status: "running",
+        });
+      } finally {
+        await task_stop({ task_id: result.taskId });
+      }
+    });
+
+    test("a deferred release runs once the script lets go of the context", async () => {
+      const released: string[] = [];
+      setRetainedContextReleaser((id) => released.push(id));
+      const result = await startScript("await sleep(200); return 'done';", {
+        timeout_ms: 5000,
+      });
+
+      // The launching turn ends while the loop still runs.
+      expect(deferToolContextRelease(contextId)).toBe(true);
+      expect(released).toEqual([]);
+      expect(getExecutionContextById(contextId)).toBeDefined();
+
+      await waitFor(
+        () => backgroundProcesses.get(result.taskId)?.status === "completed",
+      );
+      expect(released).toEqual([contextId]);
     });
   });
 });

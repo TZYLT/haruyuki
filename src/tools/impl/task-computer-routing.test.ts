@@ -155,6 +155,26 @@ describe("task computer routing", () => {
     expect(backgroundTasks.size).toBe(0);
   });
 
+  // `opencode` must be recognized as an external worker: an unknown type would
+  // fail at config lookup with "Invalid subagent type", and `model` would be
+  // rejected by the inherit-the-parent-model guard instead of reaching the
+  // deploy check below.
+  test("recognizes opencode as an external worker before spawning", async () => {
+    const result = await task({
+      ...launchArgs,
+      subagent_type: "opencode",
+      agent_id: "agent-abc123",
+      model: "openai/gpt-5",
+    });
+
+    expect(result).toContain(
+      "opencode does not accept agent_id or conversation_id at launch",
+    );
+    expect(spawn).not.toHaveBeenCalled();
+    expect(forkConversation).not.toHaveBeenCalled();
+    expect(backgroundTasks.size).toBe(0);
+  });
+
   // An omitted or blank `computer` is "run on the current machine", which is the
   // only remaining destination.
   test.each([undefined, "", " \t\n "])(

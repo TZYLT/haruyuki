@@ -25,6 +25,12 @@ describe("Task model argument", () => {
     expect(description).not.toContain("minimize cost and latency");
   });
 
+  test("advertises opencode as a worker type", () => {
+    const description = taskSchema.properties.subagent_type?.description ?? "";
+    expect(description).toContain("opencode");
+    expect(description).toContain("OpenCode");
+  });
+
   test.each([["general-purpose"], ["fork"], ["reflection"], ["memory"]])(
     "rejects model for the Letta subagent type %s",
     async (subagentType) => {

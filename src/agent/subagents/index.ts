@@ -143,6 +143,11 @@ export const EXTERNAL_CODING_AGENT_DESCRIPTORS = [
     description:
       "Start a locally installed Codex coding session with mid-turn steering",
   },
+  {
+    name: "opencode",
+    description:
+      "Start a local OpenCode worker session with mid-turn steering; the task runs in the background through a managed local OpenCode server",
+  },
 ] as const;
 
 /**
@@ -158,7 +163,12 @@ function getGlobalAgentsDir(): string {
 }
 
 export const GLOBAL_AGENTS_DIR = getGlobalAgentsDir();
-const RESERVED_EXTERNAL_SUBAGENT_NAMES = new Set(["claude-code", "codex"]);
+// Runtime support is separate from advertising an adapter in the prompt.
+const RESERVED_EXTERNAL_SUBAGENT_NAMES = new Set([
+  "claude-code",
+  "codex",
+  "opencode",
+]);
 
 // ============================================================================
 // Cache

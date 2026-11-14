@@ -44,3 +44,25 @@ The script runs in the same shell environment as Bash. Exit ends the watch (exit
 Each text frame becomes one notification (multiline frames stay as one event). Binary frames are reported as `[binary frame, N bytes]` rather than passed through. Socket close ends the watch with the close code surfaced; errors are surfaced before close. Same rate limiting as bash — a firehose will be suppressed and eventually stopped, so subscribe to a filtered feed where one exists.
 
 Prefer this over `command: 'websocat wss://…'` — it avoids the extra process and line-buffering pitfalls. Use bash when you need to transform or filter frames with shell tools before they become events.
+
+**script source** — give the watch its own JavaScript loop when what you are watching needs state, retries, or a parsed response that a shell pipeline would turn into a mess. It runs once for the watch's lifetime:
+    script: `
+      for (let attempt = 0; attempt < 60; attempt++) {
+        const { content } = await tools.Bash({ command: "curl -fsS " + args.url + "/health", description: "health probe" });
+        if (content[0].text.includes("ok")) { emit("service ready after " + attempt + " probes"); return; }
+        await sleep(5000);
+      }
+      throw new Error("service never became ready");
+    `,
+    args: { url: "https://example.com" },
+    description: 'service readiness',
+
+Globals:
+- `emit(value)` raises one event — a string is sent as-is, anything else as JSON. One `emit` is one notification (no 200ms line batching: there are no stdout lines).
+- `await sleep(ms)` waits without holding the loop open, so a 1h watch with a 30s poll costs nothing.
+- `tools` is the invoking turn's tool set: `tools.Bash({...})`, `tools.call("Read", {...})`, `tools.list()`. Built-in tools only; each call goes through the normal permission check, so an `ask` rule fails the script instead of prompting. Calls are rate limited (a 5s poll is fine, a tight loop is not).
+- `log(text)` writes a line to the output file without notifying; `args` is the value you passed.
+
+There is no state between events and no closure across runs: the script is one run, so keep what you need in locals, loops and sleeps. Returning ends the watch as completed (the return value is recorded in the output file); throwing ends it as failed with the error. The deadline, or TaskStop, ends it early and reports failed — `persistent: true` gives it the session's lifetime and makes `timeout_ms` moot, exactly like the other sources. Write plain JavaScript, not TypeScript.
+
+Use command when a shell pipeline already expresses the watch; use script when you would otherwise write a temporary file just to loop, retry, or branch.

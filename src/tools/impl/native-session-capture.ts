@@ -5,7 +5,7 @@ import { ApiRequestError, apiRequest } from "@/backend/api/request";
 import { getServerUrl, isCloudServerUrl } from "@/backend/api/server-url";
 import { debugWarn } from "@/utils/debug";
 
-export type NativeSessionSource = "claude_code" | "codex";
+export type NativeSessionSource = "claude_code" | "codex" | "opencode";
 export interface NativeSessionScope {
   agentId: string;
   conversationId: string;
@@ -41,6 +41,10 @@ export async function findNativeSessionPath(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | undefined> {
   if (!UUID.test(sessionId)) return undefined;
+  // OpenCode keeps its sessions in its own store, not in a per-session file we
+  // can tail. A capture call for this source therefore finds nothing and the
+  // upload path stays a no-op until OpenCode exposes a transcript file.
+  if (source === "opencode") return undefined;
   const home = env.HOME || homedir();
   if (source === "claude_code") {
     // Claude's --session-id/--resume writes one JSONL under its project directory.

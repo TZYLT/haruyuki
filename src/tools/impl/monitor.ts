@@ -13,12 +13,17 @@ import {
   formatTaskNotification,
   resolveNotificationScope,
 } from "@/utils/task-notifications.js";
+import {
+  resolveVariableAgentId,
+  resolveVariableEnvFromCommand,
+} from "@/utils/variables-substitution";
 import { noteExpectedWorktreeForLauncher } from "@/websocket/listener/worktree-ownership";
 import { getBackgroundLauncher } from "./bash.js";
 import {
   createMonitorEventStream,
   MONITOR_EVENT_BUFFER_CHARS,
 } from "./monitor-event-stream.js";
+import { runScriptMonitor, type ScriptMonitorHooks } from "./monitor-script.js";
 import {
   assertBackgroundProcessCapacity,
   type BackgroundProcess,
@@ -54,6 +59,10 @@ interface MonitorArgs {
   persistent?: boolean;
   command?: string;
   ws?: MonitorWebSocketSource;
+  /** Plain JavaScript run once for the monitor's lifetime (see Monitor.md). */
+  script?: string;
+  /** Value exposed to the script as the `args` global. */
+  args?: unknown;
   secretEnv?: Record<string, string>;
   parentScope?: { agentId: string; conversationId: string };
   signal?: AbortSignal;
@@ -232,6 +241,12 @@ function normalizeMonitorArgs(args: MonitorArgs): NormalizedMonitorArgs {
   ) {
     throw new Error("Monitor command must be a string");
   }
+  if (
+    normalized.script !== undefined &&
+    typeof normalized.script !== "string"
+  ) {
+    throw new Error("Monitor script must be a string");
+  }
 
   // Some tool calls include both source fields with an empty value for the
   // unused one.
@@ -244,14 +259,34 @@ function normalizeMonitorArgs(args: MonitorArgs): NormalizedMonitorArgs {
       normalized.ws !== null &&
       normalized.ws.url === ""
     );
-  if (Number(hasCommand) + Number(hasWebSocket) !== 1) {
-    throw new Error("Monitor requires exactly one of command or ws");
+  const hasScript =
+    typeof normalized.script === "string" &&
+    normalized.script.trim().length > 0;
+  // An empty script alongside another source is the same placeholder habit as
+  // an empty command; alone, it is a launch that would do nothing.
+  if (
+    typeof normalized.script === "string" &&
+    !hasScript &&
+    !hasCommand &&
+    !hasWebSocket
+  ) {
+    throw new Error("Monitor script must not be empty");
+  }
+  if (Number(hasCommand) + Number(hasWebSocket) + Number(hasScript) !== 1) {
+    throw new Error("Monitor requires exactly one of command, ws, or script");
+  }
+  if (!hasScript && normalized.args !== undefined) {
+    throw new Error("Monitor args is only for a script Monitor");
   }
   if (!hasCommand) {
     delete normalized.command;
   }
   if (!hasWebSocket) {
     delete normalized.ws;
+  }
+  if (!hasScript) {
+    delete normalized.script;
+    delete normalized.args;
   }
   if (
     hasCommand &&
@@ -388,12 +423,22 @@ function startCommandMonitor(args: NormalizedMonitorArgs): MonitorResult {
   assertBackgroundProcessCapacity();
   const command = args.command as string;
   const cwd = getCurrentWorkingDirectory();
-  const env = args.secretEnv
-    ? { ...getShellEnv(), ...args.secretEnv }
-    : getShellEnv();
+  const baseShellEnv = getShellEnv();
+  // Shell parity with Bash and exec_command: agent variables first, then
+  // secrets, so a name present in both tables resolves to the secret value —
+  // the one the output scrubber redacts. Only the secret table is captured for
+  // redaction.
+  const injectedEnv: Record<string, string> = {
+    ...resolveVariableEnvFromCommand(
+      command,
+      resolveVariableAgentId(args.parentScope?.agentId, baseShellEnv),
+    ),
+    ...(args.secretEnv ?? {}),
+  };
+  const env = { ...baseShellEnv, ...injectedEnv };
   assertSafeWindowsCommand(command, { cwd, env });
   const commandToRun = withStrictShellPrelude(command, env);
-  const launcher = getBackgroundLauncher(commandToRun, env, args.secretEnv);
+  const launcher = getBackgroundLauncher(commandToRun, env, injectedEnv);
   if (!launcher[0]) {
     throw new Error("No shell available");
   }
@@ -764,11 +809,119 @@ function startWebSocketMonitor(args: NormalizedMonitorArgs): MonitorResult {
   );
 }
 
+/**
+ * The script source's completion notification. Same shape as the command one,
+ * but a script reports itself: no exit code means it ended by stop or deadline,
+ * and the summary names the script rather than a stream.
+ */
+function queueScriptCompletion(params: {
+  taskId: string;
+  description: string;
+  outputFile: string;
+  processState: BackgroundProcess;
+  scope: ReturnType<typeof resolveNotificationScope>;
+  exitCode: number | null;
+}): void {
+  const { taskId, description, outputFile, processState, scope, exitCode } =
+    params;
+  // A stop (TaskStop, deadline, run-away output) already owns the outcome.
+  if (processState.completionNotificationSuppressed) return;
+
+  const status = processState.status === "completed" ? "completed" : "failed";
+  const exitSuffix = exitCode === null ? "" : ` (exit ${exitCode})`;
+  const summary =
+    status === "completed"
+      ? `Monitor "${description}" script finished`
+      : `Monitor "${description}" script failed${exitSuffix}`;
+  const durationMs = processState.startTime
+    ? Math.max(0, Date.now() - processState.startTime.getTime())
+    : undefined;
+
+  addToMessageQueue({
+    kind: "task_notification",
+    text: formatTaskNotification({
+      taskId,
+      status,
+      summary,
+      result:
+        exitCode === null
+          ? "The script ended before returning an exit code."
+          : `Exit code: ${exitCode}`,
+      outputFile,
+      usage: durationMs === undefined ? undefined : { durationMs },
+    }),
+    ...scope,
+  });
+}
+
+/**
+ * Starts the script source. The loop runs in the background; this only launches
+ * it, returns its task identity, and lets its outcome reach the chat through
+ * `markFinished`. A launch-time failure (no tool context, capacity, a bad
+ * script) rejects, which the tool layer reports as `is_error`.
+ */
+async function startScriptMonitor(
+  args: NormalizedMonitorArgs,
+): Promise<MonitorResult> {
+  const scope = resolveNotificationScope(args.parentScope);
+  const hooks: ScriptMonitorHooks = {
+    createOutput: (path) => new MonitorOutputWriter(path),
+    queueEvent: queueMonitorEvent,
+    markFinished(taskId, processState, status, exitCode) {
+      // A script can settle before this launch returns, so the entry may need
+      // its source label here as well as below.
+      processState.monitorSource = "script";
+      markMonitorFinished(taskId, processState, status, exitCode);
+      queueScriptCompletion({
+        taskId,
+        description: processState.description ?? args.description,
+        outputFile: processState.outputFile ?? "",
+        processState,
+        scope,
+        exitCode,
+      });
+    },
+    timeoutEvent: (timeoutMs) =>
+      `[Monitor timed out after ${timeoutMs}ms — re-arm if needed.]`,
+  };
+
+  const started = await runScriptMonitor(
+    {
+      description: args.description,
+      script: args.script as string,
+      args: args.args,
+      // A persistent monitor has no deadline; the loop checks this too, but the
+      // normalized value keeps both sources on one rule.
+      timeout_ms: args.persistent ? 0 : args.timeout_ms,
+      persistent: args.persistent,
+      parentScope: args.parentScope,
+    },
+    hooks,
+  );
+  // The launching turn can snapshot background work before this returns; mark
+  // the entry now that its task id exists (runScriptMonitor publishes the entry
+  // before handing the id back).
+  const processState = backgroundProcesses.get(started.taskId);
+  if (processState) {
+    processState.monitorSource = "script";
+  }
+
+  return buildMonitorResult(
+    started.taskId,
+    args.persistent ? 0 : args.timeout_ms,
+    args.persistent,
+    started.outputFile,
+  );
+}
+
 export async function monitor(args: MonitorArgs): Promise<MonitorResult> {
   // Hooks may have yielded since approval execution checked cancellation.
   args.signal?.throwIfAborted();
   const normalized = normalizeMonitorArgs(args);
   installMonitorProcessExitCleanup();
+  if (normalized.script !== undefined) {
+    return startScriptMonitor(normalized);
+  }
   return normalized.command !== undefined
     ? startCommandMonitor(normalized)
     : startWebSocketMonitor(normalized);

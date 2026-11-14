@@ -89,11 +89,28 @@ describe("built-in subagents", () => {
     expect(configs.init?.launchProfile).toBe("memory-subagent");
   });
 
+  test("general-purpose keeps the report channel and declares no spawning tool", async () => {
+    const configs = await getAllSubagentConfigs();
+    const generalPurpose = configs["general-purpose"];
+
+    expect(generalPurpose).toBeDefined();
+    // The harness appends Agent per spawn, and only for full capability. Naming
+    // it in `tools:` would hand it to memory and restricted types too, which is
+    // what the depth policy exists to prevent.
+    expect(generalPurpose?.allowedTools).not.toBe("all");
+    expect(generalPurpose?.allowedTools).not.toContain("Agent");
+    expect(generalPurpose?.allowedTools).not.toContain("Task");
+    // The final report is the delivery channel; SendAgentMessage is the narrow
+    // exception, because a mid-run message costs both conversations' context.
+    expect(generalPurpose?.systemPrompt).toContain("final report");
+    expect(generalPurpose?.systemPrompt).toContain("SendAgentMessage");
+  });
+
   test("does not register a built-in history-analyzer", () => {
     expect(getBuiltinSubagentNames().has("history-analyzer")).toBe(false);
   });
 
-  test.each(["claude-code", "codex"])(
+  test.each(["claude-code", "codex", "opencode"])(
     "does not allow custom files to override reserved %s adapter",
     async (name) => {
       tempDir = createTempProjectDir();
@@ -107,6 +124,17 @@ describe("built-in subagents", () => {
       expect(configs[name]).toBeUndefined();
     },
   );
+
+  test("advertises the opencode external adapter descriptor", async () => {
+    const descriptors = await getModelFacingSubagentDescriptors(process.cwd());
+    const opencode = descriptors.find(
+      (descriptor) => descriptor.name === "opencode",
+    );
+
+    expect(opencode).toBeDefined();
+    expect(opencode?.description).toContain("OpenCode");
+    expect(opencode?.description.toLowerCase()).toContain("steer");
+  });
 
   test("legacy background metadata does not affect subagent config", async () => {
     tempDir = createTempProjectDir();
