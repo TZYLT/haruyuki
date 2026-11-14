@@ -11,11 +11,16 @@
     },
     "subagent_type": {
       "type": "string",
-      "description": "The type of specialized agent to use for this task. Use claude-code or codex for a worker backed by the corresponding local CLI."
+      "description": "The type of specialized agent to use for this task. Use claude-code or codex for a worker backed by the corresponding local CLI, or opencode for a worker backed by a managed local OpenCode server (the task runs in the background and can be steered mid-turn)."
+    },
+    "context_mode": {
+      "type": "string",
+      "enum": ["inherited-history", "inherited-context"],
+      "description": "What a forked subagent inherits. Only takes effect when the subagent type forks the parent conversation (for example subagent_type \"fork\"); every other launch ignores it. \"inherited-history\" (default) gives the subagent the parent's full conversation history. \"inherited-context\" gives it only the parent's current context window, which is cheaper when the task only needs what is in context right now. The provenance-only \"standalone\" mode is not available here."
     },
     "model": {
       "type": "string",
-      "description": "The model for the external coding CLI, only valid with subagent_type \"claude-code\" or \"codex\" (passed to that CLI's own --model flag). Haruyuki subagents always inherit the parent conversation's model and reject this argument."
+      "description": "The model for the external coding CLI, only valid with subagent_type \"claude-code\", \"codex\" or \"opencode\" (passed to that CLI's own --model flag, or as provider/model to OpenCode). Haruyuki subagents always inherit the parent conversation's model and reject this argument."
     },
     "agent_id": {
       "type": "string",
@@ -31,7 +36,7 @@
     },
     "mcp": {
       "type": "object",
-      "description": "For claude-code or codex, optionally expose discovery metadata for MCP servers available to the parent agent. This does not grant new authorization.",
+      "description": "For claude-code, codex or opencode, optionally expose discovery metadata for MCP servers available to the parent agent. This does not grant new authorization.",
       "properties": {
         "inherit": {
           "type": "boolean",

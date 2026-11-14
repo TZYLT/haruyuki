@@ -38,6 +38,12 @@ import {
 } from "@/runtime-context";
 import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
+import { getCurrentSubagentDepth } from "@/tools/impl/task-foreground";
+import {
+  buildSubagentToolPolicyArgs,
+  resolveSubagentHarnessTools,
+  withSubagentDepthNotice,
+} from "@/tools/subagent-tool-policy";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { getErrorMessage } from "@/utils/error";
 import { isSubagentStdoutLostError } from "@/utils/subagent-stdout-failure";
@@ -237,22 +243,17 @@ export function buildSubagentArgs(
     args.push("--allowedTools", combinedAllowedTools.join(","));
   }
 
-  const parentDisallowedTools = cliPermissions.getDisallowedTools();
-  if (parentDisallowedTools.length > 0) {
-    args.push("--disallowedTools", parentDisallowedTools.join(","));
-  }
-
-  // Add tool filtering if specified (applies to both new and existing agents)
-  if (
-    config.allowedTools !== "all" &&
-    Array.isArray(config.allowedTools) &&
-    config.allowedTools.length > 0
-  ) {
-    const scopedTools = Array.from(
-      new Set([...(config.allowedTools ?? []), ...(options.extraTools ?? [])]),
-    );
-    args.push("--tools", scopedTools.join(","));
-  }
+  // The child's depth gates the spawning tool: an allowlist is narrowed in
+  // `--tools`, while `allowedTools: "all"` can only be narrowed by denying it.
+  // The parent's denials are inherited either way.
+  args.push(
+    ...buildSubagentToolPolicyArgs({
+      allowedTools: config.allowedTools,
+      extraTools: options.extraTools,
+      parentDisallowedTools: cliPermissions.getDisallowedTools(),
+      childDepth: getCurrentSubagentDepth() + 1,
+    }),
+  );
 
   // Add max turns limit if specified
   if (maxTurns !== undefined && maxTurns > 0) {
@@ -313,7 +314,13 @@ async function executeSubagent(
     const backendMode: BackendMode = activeBackend.capabilities.localMemfs
       ? "local"
       : "api";
-    const boundedUserPrompt = buildSubagentPrompt(type, config, userPrompt);
+    // Mirror the depth the args builder gates on, so a child that may not spawn
+    // is told up front instead of discovering the missing tool mid-turn.
+    const childDepth = getCurrentSubagentDepth() + 1;
+    const boundedUserPrompt = withSubagentDepthNotice(
+      buildSubagentPrompt(type, config, userPrompt),
+      childDepth,
+    );
 
     let parentAgentId = parentAgentIdOverride;
     if (!parentAgentId) {
@@ -335,6 +342,7 @@ async function executeSubagent(
       {
         backendMode,
         promptTransport: "stdin",
+        extraTools: resolveSubagentHarnessTools(type, config, childDepth),
         parentAgentId,
         systemPromptOverride,
         environment,

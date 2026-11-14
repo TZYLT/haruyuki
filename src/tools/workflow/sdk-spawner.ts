@@ -244,11 +244,18 @@ interface DrainedTurn {
   error?: string;
   structuredOutput?: unknown;
   totalTokens?: number;
+  /** Priced cost the turn's result message reported, when it carried one. */
+  totalCostUsd?: number;
+  /** True when the turn reported usage but no price for it. */
+  unpriced?: boolean;
 }
 
-/** Token usage observed so far on a query; shared so an early stop keeps it. */
+/** Usage observed so far on a query; shared so an early stop keeps it. */
 interface RunningUsage {
   totalTokens?: number;
+  totalCostUsd?: number;
+  /** Sticky: set by a priced-less result message, never cleared. */
+  unpriced?: boolean;
 }
 
 /**
@@ -317,6 +324,15 @@ async function drainTurn(
       resultText = message.result;
       error = message.errorDetail ?? message.error ?? message.errorCode;
       structuredOutput = message.structuredOutput;
+      // The result message is the one place the SDK prices a whole turn.
+      // A missing price is unknown, not free: flag the turn instead of
+      // recording 0, which a budget check would read as "spent nothing".
+      const cost = message.totalCostUsd;
+      if (typeof cost === "number" && Number.isFinite(cost)) {
+        usage.totalCostUsd = (usage.totalCostUsd ?? 0) + cost;
+      } else {
+        usage.unpriced = true;
+      }
     }
   }
   return {
@@ -325,6 +341,8 @@ async function drainTurn(
     error,
     structuredOutput,
     totalTokens: usage.totalTokens,
+    totalCostUsd: usage.totalCostUsd,
+    unpriced: usage.unpriced,
   };
 }
 
@@ -523,6 +541,16 @@ export function createSdkSpawner(
         success: false,
         error: reason,
         totalTokens: usage.totalTokens,
+        totalCostUsd: usage.totalCostUsd,
+        // A stopped turn normally never received its result message, and that
+        // message is the only place a price appears: whatever it already
+        // burned then carries no price, so flag it rather than bill it at 0.
+        // A result that did arrive already priced the whole turn.
+        unpriced:
+          usage.unpriced ??
+          (usage.totalCostUsd === undefined && usage.totalTokens !== undefined
+            ? true
+            : undefined),
       });
     };
     const abort = () => stop("Workflow subagent interrupted");
@@ -570,6 +598,10 @@ export function createSdkSpawner(
         ...(turn.totalTokens !== undefined
           ? { totalTokens: turn.totalTokens }
           : {}),
+        ...(turn.totalCostUsd !== undefined
+          ? { totalCostUsd: turn.totalCostUsd }
+          : {}),
+        ...(turn.unpriced ? { unpriced: true } : {}),
         ...(query.conversationId
           ? { conversationId: query.conversationId }
           : {}),

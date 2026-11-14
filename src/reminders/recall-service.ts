@@ -282,11 +282,17 @@ function preferVectorText(
  * lexical), or the user set `vectorWeight: 0` (lexical only). In those cases the
  * original list is returned unchanged, so `entries`, `threshold`, status and the
  * candidate count are exactly what feature ② produced.
+ *
+ * `currentConversationId` travels into the fusion options so the clone dedupe
+ * (D23-O2) can keep this turn's copy of a passage a fork also holds. The
+ * lexical-only fallbacks do not need it: `loadRecallCorpus` already deduped the
+ * corpus with the same rule.
  */
 function fuseRecallArms(
   candidates: readonly RecallCandidate[],
   options: RecallFusionOptions | undefined,
   selectorRatio: number,
+  currentConversationId: string,
 ): FusedRecallCandidates {
   const partition = partitionRecallCandidates(candidates);
   const vectorWeight = resolveVectorWeight(options?.vectorWeight);
@@ -327,6 +333,7 @@ function fuseRecallArms(
       minScoreRatio,
       ...(options?.k === undefined ? {} : { k: options.k }),
       candidateDepth,
+      currentConversationId,
     },
   );
   return {
@@ -626,6 +633,7 @@ export async function runRecall(
     candidates,
     request.fusion,
     options.minScoreRatio,
+    request.conversationId,
   );
 
   const selection = selectRecallEntries({

@@ -33,6 +33,12 @@ export const WORKTREE_TOOL_NAMES = new Set<ToolName>([
  * per-agent note queue, and a session that cannot see the tool cannot leave a
  * note for the next dream run. It is not gated by the dream switch — a note is a
  * hint for a future run, and writing one does not start anything.
+ *
+ * `SendAgentMessage` rides with `Task` in every non-empty preset: a subagent that
+ * cannot see it cannot report a result back to the agent that launched it, and a
+ * peer that cannot see it cannot coordinate. It is still excluded from script
+ * tool scope (`SCRIPT_EXCLUDED_TOOLS`) and from the memory-subagent toolset,
+ * because relaying messages is not a memory-maintenance job.
  */
 export const TOOLSET_CATALOG: Readonly<Record<ToolsetName, ToolsetDefinition>> =
   {
@@ -51,11 +57,13 @@ export const TOOLSET_CATALOG: Readonly<Record<ToolsetName, ToolsetDefinition>> =
         "ExitWorktree",
         "SetWorkingDirectory",
         "Task",
+        "SendAgentMessage",
         "Monitor",
         "WatchPR",
         "Wake",
         "TaskStop",
         "Skill",
+        "CodeMode",
         "Workflow",
         "exec_command",
         "write_stdin",
@@ -96,8 +104,10 @@ export const TOOLSET_CATALOG: Readonly<Record<ToolsetName, ToolsetDefinition>> =
         "TaskStop",
         "Read",
         "Skill",
+        "CodeMode",
         "Workflow",
         "Task",
+        "SendAgentMessage",
         "TaskCreate",
         "TaskGet",
         "TaskList",
@@ -120,11 +130,13 @@ export const TOOLSET_CATALOG: Readonly<Record<ToolsetName, ToolsetDefinition>> =
         "ExitWorktree",
         "SetWorkingDirectory",
         "Task",
+        "SendAgentMessage",
         "Monitor",
         "WatchPR",
         "Wake",
         "TaskStop",
         "Skill",
+        "CodeMode",
         "Workflow",
         "exec_command",
         "write_stdin",

@@ -1,8 +1,6 @@
 /**
- * Task tool implementation
- *
- * Spawns specialized subagents to handle complex, multi-step tasks autonomously.
- * Supports both built-in subagent types and custom subagents defined in .haruyuki/agents/.
+ * Task tool: spawn specialized subagents for complex, multi-step tasks,
+ * built-in or custom (.haruyuki/agents/).
  */
 
 import { getConversationId, getCurrentAgentId } from "@/agent/context";
@@ -19,7 +17,6 @@ import {
   getAllSubagentConfigs,
   type SubagentConfig,
   type SubagentMemoryScope,
-  type SubagentResult,
 } from "@/agent/subagents";
 import {
   waitForBackgroundSubagentAgentId,
@@ -30,6 +27,17 @@ import { spawnSubagent } from "@/agent/subagents/manager";
 import { getBackend } from "@/backend";
 import { runSubagentStopHooks } from "@/hooks";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
+import {
+  getCurrentSubagentDepth,
+  runForegroundTask,
+} from "@/tools/impl/task-foreground";
+import {
+  buildTaskResultHeader,
+  recordTaskEvent,
+  taskEventsFileFor,
+  writeTaskTranscriptResult,
+  writeTaskTranscriptStart,
+} from "@/tools/impl/task-transcript";
 import type {
   SubagentLaunchArgs,
   SubagentLaunchResult,
@@ -60,6 +68,7 @@ import {
   getNextTaskId,
   scheduleBackgroundTaskCleanup,
 } from "./process_manager.js";
+import { resolveTaskContextMode } from "./task-context-mode";
 import { refreshSubagentConfigs } from "./task-refresh";
 import { LIMITS, truncateByChars } from "./truncation.js";
 import { validateRequiredParams } from "./validation";
@@ -69,6 +78,9 @@ interface TaskArgs extends Partial<SubagentLaunchArgs> {
   toolCallId?: string; // Injected by executeTool for linking subagent to parent tool call
   signal?: AbortSignal; // Injected by executeTool for interruption handling
   parentScope?: { agentId: string; conversationId: string }; // Injected by executeTool for notification routing
+  /** Test seam: replace the launcher. Production callers must not set it. */
+  deps?: { launchSubagentImpl?: typeof launchSubagent };
+  context_mode?: unknown; // Task fork only: what the fork copies (validated below)
 }
 
 // Valid subagent_types when deploying an existing agent
@@ -108,6 +120,8 @@ export interface SpawnBackgroundSubagentTaskArgs {
   parentScope?: { agentId: string; conversationId: string };
   /** Transcript/payload file exposed as TRANSCRIPT_PATH for reflection prompts. */
   transcriptPath?: string;
+  /** Receives the output file before the worker starts (event-log wiring). */
+  onOutputFile?: (outputFile: string) => void;
   /** Optional exact memory scope for harness-created memory worktrees. */
   memoryScope?: SubagentMemoryScope;
   /**
@@ -195,6 +209,23 @@ interface SpawnBackgroundSubagentTaskDeps {
   getSubagentSnapshotImpl: typeof getSubagentSnapshot;
 }
 
+/** Task result header plus the always-reported event-log path beside it. */
+function taskResultHeader(
+  outputFile: string,
+  subagentType: string,
+  subagentId: string,
+  result?: Parameters<typeof buildTaskResultHeader>[2],
+  status?: "success" | "error",
+): string {
+  const header = buildTaskResultHeader(
+    subagentType,
+    subagentId,
+    result,
+    status,
+  );
+  return `${header} events_file=${taskEventsFileFor(outputFile)}`;
+}
+
 async function resolveCompletionSummary(
   defaultSummary: string,
   completionSummary:
@@ -205,68 +236,12 @@ async function resolveCompletionSummary(
   if (!completionSummary) {
     return defaultSummary;
   }
-
   const resolved =
     typeof completionSummary === "function"
       ? await completionSummary(result)
       : completionSummary;
-
   const trimmed = resolved.trim();
   return trimmed.length > 0 ? trimmed : defaultSummary;
-}
-
-function buildTaskResultHeader(
-  subagentType: string,
-  subagentId: string,
-  result?: Pick<
-    SubagentResult,
-    "agentId" | "conversationId" | "runtimeSessionId"
-  >,
-  status?: "success" | "error",
-): string {
-  return [
-    `subagent_type=${subagentType}`,
-    `subagent_id=${subagentId}`,
-    status ? `subagent_status=${status}` : undefined,
-    result?.agentId ? `agent_id=${result.agentId}` : undefined,
-    result?.conversationId
-      ? `conversation_id=${result.conversationId}`
-      : undefined,
-    result?.runtimeSessionId
-      ? `runtime_session_id=${result.runtimeSessionId}`
-      : undefined,
-  ]
-    .filter(Boolean)
-    .join(" ");
-}
-
-function writeTaskTranscriptStart(
-  outputFile: string,
-  description: string,
-  subagentType: string,
-): void {
-  appendToOutputFile(
-    outputFile,
-    `[Task started: ${description}]\n[subagent_type: ${subagentType}]\n\n`,
-  );
-}
-
-function writeTaskTranscriptResult(
-  outputFile: string,
-  result: SubagentResult,
-  header: string,
-  reportAlreadyWritten = false,
-): void {
-  if (result.success) {
-    const report = reportAlreadyWritten ? "" : `${result.report}\n\n`;
-    appendToOutputFile(outputFile, `${header}\n\n${report}[Task completed]\n`);
-    return;
-  }
-
-  appendToOutputFile(
-    outputFile,
-    `${header ? `${header}\n\n` : ""}[error] ${result.error || "Subagent execution failed"}\n\n[Task failed]\n`,
-  );
 }
 
 /**
@@ -357,6 +332,7 @@ export function spawnBackgroundSubagentTask(
   };
   backgroundTasks.set(taskId, bgTask);
   writeTaskTranscriptStart(outputFile, description, subagentType);
+  args.onOutputFile?.(outputFile);
 
   // Intentionally fire-and-forget: background tasks own their lifecycle and
   // capture failures in task state/transcripts instead of surfacing a promise
@@ -414,7 +390,7 @@ export function spawnBackgroundSubagentTask(
           subagentId,
           outputFile,
           formatHeader: (identity) =>
-            buildTaskResultHeader(subagentType, subagentId, identity),
+            taskResultHeader(outputFile, subagentType, subagentId, identity),
           execute,
           // Awaited by the worker so a one-shot drain sees the repair task.
           repair: (result) =>
@@ -445,13 +421,18 @@ export function spawnBackgroundSubagentTask(
         bgTask.error = result.error;
       }
 
-      const header = buildTaskResultHeader(
+      const header = taskResultHeader(
+        outputFile,
         subagentType,
         subagentId,
         result,
         result.success ? "success" : "error",
       );
       writeTaskTranscriptResult(outputFile, result, header, !!memoryTask);
+      recordTaskEvent(outputFile, parentAgentIdForSpawn, {
+        type: "notification",
+        text: `[Task ${result.success ? "completed" : "failed"}]`,
+      });
       scheduleBackgroundTaskCleanup(taskId);
 
       completeSubagentFn(subagentId, {
@@ -573,7 +554,8 @@ export function spawnBackgroundSubagentTask(
           (agent) => agent.id === subagentId,
         );
         const durationMs = Math.max(0, Date.now() - bgTask.startTime.getTime());
-        const header = buildTaskResultHeader(
+        const header = taskResultHeader(
+          outputFile,
           subagentType,
           subagentId,
           {
@@ -641,7 +623,12 @@ export function spawnBackgroundSubagentTask(
 /** Launch through the same task lifecycle for tools and App Server commands. */
 export async function launchSubagent(
   args: TaskArgs,
+  options: Pick<SpawnBackgroundSubagentTaskArgs, "onComplete"> = {},
 ): Promise<SubagentLaunchResult> {
+  // A foreground caller receives the result directly instead of a notification.
+  const completion = options.onComplete
+    ? { onComplete: options.onComplete, emitCompletionNotification: false }
+    : {};
   const { model, toolCallId, signal } = args;
   if (
     args.client_message_id !== undefined &&
@@ -671,7 +658,7 @@ export async function launchSubagent(
     return {
       success: false,
       error:
-        "Haruyuki subagents inherit the parent conversation model; the model argument is only supported for claude-code and codex.",
+        "Haruyuki subagents inherit the parent conversation model; the model argument is only supported for claude-code, codex and opencode.",
     };
   }
   if (isExternalCodingAgent && isDeployingExisting) {
@@ -683,7 +670,7 @@ export async function launchSubagent(
   if (args.mcp && !isExternalCodingAgent) {
     return {
       success: false,
-      error: "mcp is only supported for claude-code and codex subagents",
+      error: "mcp is only supported for claude-code, codex and opencode",
     };
   }
   const mcpValidationError = validateExternalCodingAgentMcpOptions(args.mcp);
@@ -778,6 +765,10 @@ export async function launchSubagent(
     };
   }
 
+  const contextMode = resolveTaskContextMode(args.context_mode);
+  if ("error" in contextMode)
+    return { success: false, error: contextMode.error };
+
   let effectiveAgentId = args.agent_id;
   let effectiveConversationId = args.conversation_id;
 
@@ -808,6 +799,7 @@ export async function launchSubagent(
       };
     }
 
+    let workerOutputFile = "";
     const { taskId, outputFile, subagentId } = spawnBackgroundSubagentTask({
       subagentType: subagent_type,
       config,
@@ -815,6 +807,10 @@ export async function launchSubagent(
       description,
       toolCallId,
       parentScope: resolvedParentScope,
+      onOutputFile: (file) => {
+        workerOutputFile = file;
+      },
+      ...completion,
       deps: {
         spawnSubagentImpl: async (
           _type,
@@ -832,6 +828,7 @@ export async function launchSubagent(
             cwd: getCurrentWorkingDirectory(),
             mcpReminder,
             signal: childSignal,
+            outputFile: workerOutputFile,
             onStarted: (agentId) =>
               updateSubagent(subagentId, { agentId, status: "running" }),
           }),
@@ -900,6 +897,7 @@ export async function launchSubagent(
         parentAgentId,
         parentConversationId: parentConvId,
         config,
+        contextMode: contextMode.mode,
         signal,
       });
       effectiveAgentId = parentAgentId;
@@ -933,6 +931,7 @@ export async function launchSubagent(
       typeof args.computer === "string" && args.computer.trim()
         ? args.computer.trim()
         : undefined,
+    ...completion,
   });
 
   if (subagent_type === "memory") {
@@ -981,7 +980,12 @@ export async function task(args: TaskArgs): Promise<string> {
   if (args.command === "refresh") {
     return refreshSubagentConfigs();
   }
-  const result = await launchSubagent(args);
+  const launch = args.deps?.launchSubagentImpl ?? launchSubagent;
+  // A nested call is the subagent's own turn: blocking keeps the report usable,
+  // and there is no later turn for a background notification to land in.
+  if (getCurrentSubagentDepth() > 0 && args.subagent_type !== "memory")
+    return runForegroundTask(args, launch);
+  const result = await launch(args);
   if (!result.success) return `Error: ${result.error}`;
   if (args.subagent_type === "memory") {
     return `Memory task running in background (${result.task_id}). No completion notification will be sent. Output file: ${result.output_file}`;

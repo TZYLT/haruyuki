@@ -175,8 +175,27 @@ export type RecallCandidate = {
   file: string;
   /** Transcript hits only: the conversation the message belongs to. */
   conversationKey?: string;
+  /**
+   * Transcript hits only: the conversation id, when the source knows it.
+   *
+   * The lexical source does, because its corpus records carry both. The
+   * embedding index is keyed by directory, so its candidates carry only
+   * `conversationKey` until the caller that has the id hands it over. Optional
+   * and additive: `dedupeRecallCandidates` treats a candidate without it as
+   * "not the current conversation", which is the pre-dedupe behaviour.
+   */
+  conversationId?: string;
   /** Transcript hits only: the matched message. */
   messageId?: string;
+  /**
+   * Transcript hits only: the message role.
+   *
+   * Part of the cross-conversation dedupe key `(role, timestamp, text)`: a fork
+   * clones a message with the same role, timestamp and text but a new message id,
+   * so the role is what keeps a cloned passage comparable across conversations.
+   * Optional for the same additive reason as `conversationId`.
+   */
+  role?: "user" | "assistant";
   /** Memory hits only: the excerpt's line span, 1-based inclusive. */
   startLine?: number;
   endLine?: number;

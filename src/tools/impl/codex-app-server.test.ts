@@ -116,6 +116,10 @@ class FakeCodexTransport {
     this.stdout.end();
   }
 
+  notify(method: string, params: Record<string, unknown>): void {
+    this.send({ method, params });
+  }
+
   private send(message: Record<string, unknown>): void {
     this.stdout.write(`${JSON.stringify(message)}\n`);
   }
@@ -356,5 +360,114 @@ describe("Codex app-server lifecycle", () => {
     expect(fake.requests.map((request) => request.method)).toContain(
       "turn/interrupt",
     );
+  });
+
+  test("streams tool calls, tool results, then agent text to listeners", async () => {
+    const fake = new FakeCodexTransport();
+    const events: Array<Record<string, unknown>> = [];
+    const handle = await startCodexTurn(
+      {
+        prompt: "Build it",
+        parentAgentId: "parent",
+        cwd: "/repo",
+        listeners: {
+          onToolCall: (call) => events.push({ kind: "call", ...call }),
+          onToolResult: (result) => events.push({ kind: "result", ...result }),
+          onText: (text) => events.push({ kind: "text", text }),
+        },
+      },
+      { createTransport: () => fake.transport() },
+    );
+    fake.notify("item/started", {
+      threadId: "thread-1",
+      turnId: "turn-1",
+      item: { type: "commandExecution", id: "cmd-1", command: "bun test" },
+    });
+    fake.notify("item/completed", {
+      threadId: "thread-1",
+      turnId: "turn-1",
+      item: {
+        type: "commandExecution",
+        id: "cmd-1",
+        command: "bun test",
+        exitCode: 0,
+        aggregatedOutput: "ok",
+      },
+    });
+    fake.notify("item/started", {
+      threadId: "thread-1",
+      turnId: "turn-1",
+      item: { type: "fileChange", id: "edit-1", changes: [{ path: "a.ts" }] },
+    });
+    fake.notify("item/completed", {
+      threadId: "thread-1",
+      turnId: "turn-1",
+      item: {
+        type: "fileChange",
+        id: "edit-1",
+        status: "failed",
+        error: "patch failed",
+        changes: [{ path: "a.ts" }],
+      },
+    });
+    fake.complete("finished", false);
+
+    expect(await handle.completion).toMatchObject({
+      report: "finished",
+      success: true,
+    });
+    expect(events).toEqual([
+      {
+        kind: "call",
+        id: "cmd-1",
+        name: "Bash",
+        input: { command: "bun test" },
+      },
+      {
+        kind: "result",
+        toolCallId: "cmd-1",
+        isError: false,
+        output: "ok",
+      },
+      { kind: "call", id: "edit-1", name: "Edit", input: { files: ["a.ts"] } },
+      {
+        kind: "result",
+        toolCallId: "edit-1",
+        isError: true,
+        output: "patch failed",
+      },
+      { kind: "text", text: "finished" },
+    ]);
+  });
+
+  test("keeps the turn result when a progress listener throws", async () => {
+    const fake = new FakeCodexTransport();
+    const handle = await startCodexTurn(
+      {
+        prompt: "Build it",
+        parentAgentId: "parent",
+        cwd: "/repo",
+        listeners: {
+          onToolCall: () => {
+            throw new Error("progress failed");
+          },
+          onText: () => {
+            throw new Error("progress failed");
+          },
+        },
+      },
+      { createTransport: () => fake.transport() },
+    );
+    fake.notify("item/started", {
+      threadId: "thread-1",
+      turnId: "turn-1",
+      item: { type: "commandExecution", id: "cmd-2", command: "ls" },
+    });
+    fake.complete("finished", false);
+
+    expect(await handle.completion).toMatchObject({
+      report: "finished",
+      success: true,
+    });
   });
 });

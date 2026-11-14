@@ -1,3 +1,4 @@
+import { dedupeRecallCandidates } from "./recall-dedupe";
 import type { RecallArm, RecallCandidate } from "./recall-port";
 
 /**
@@ -29,6 +30,16 @@ import type { RecallArm, RecallCandidate } from "./recall-port";
  * fingerprint is collapsed to its best rank (the vector source aggregates chunks
  * by parent before this point; this is a guard, not a second weighting), while
  * across arms the contributions are summed.
+ *
+ * A fingerprint is conversation-scoped, so it cannot see a *clone*: a visible
+ * fork keeps its parent's messages with the same role, timestamp and text but new
+ * message ids, and the embedding index stores the parent and the fork as separate
+ * units. `dedupeRecallCandidates` therefore runs on the merged list and collapses
+ * those by content — `(role, timestamp, text)`, D23-O2 — keeping the current
+ * conversation's copy when the caller passes `currentConversationId`. It runs
+ * after the merge and before the caller's selection, so one passage reaches the
+ * injector once no matter which arms or conversations produced it. Memory
+ * candidates are exempt: they have no conversation to be a copy of.
  */
 
 export const RECALL_FUSION_DEFAULTS = {
@@ -71,6 +82,12 @@ export type RecallFusionOptions = {
   minScoreRatio?: number;
   /** Per-arm depth, clamped to `>= 1`. Defaults to `RECALL_FUSION_DEFAULTS.candidateDepth`. */
   candidateDepth?: number;
+  /**
+   * The conversation this turn is running in, so a passage cloned into a visible
+   * fork keeps its copy from *this* conversation when several matched (D23-O2).
+   * Omitted means "no preference": the first copy in fused order survives.
+   */
+  currentConversationId?: string;
 };
 
 /** Options after clamping, as handed to a strategy. */
@@ -309,7 +326,13 @@ export function fuseRecallCandidates(
   strategy: RecallFusionStrategy = rrfFusionStrategy,
 ): RecallFusionResult {
   const resolved = resolveRecallFusionOptions(options);
-  const candidates = strategy.fuse(input, resolved);
+  // Content dedupe last, after the ranks and contributions are computed, so the
+  // fused score still reflects what each arm found while the list handed on to
+  // selection carries one entry per passage (D23-O2).
+  const candidates = dedupeRecallCandidates(
+    strategy.fuse(input, resolved),
+    options.currentConversationId,
+  );
   return {
     candidates,
     threshold: relativeScoreThreshold(

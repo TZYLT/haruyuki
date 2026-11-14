@@ -1,4 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   getMemoryFilesystemRoot,
   getScopedMemoryFilesystemRoot,
@@ -219,5 +222,97 @@ describe("agent info reminder", () => {
     expect(context).not.toContain("## Device Information");
     expect(context).not.toContain("Local time");
     expect(context).not.toContain("Git repository");
+  });
+});
+
+describe("agent info parent memory pointer", () => {
+  const tempRoots: string[] = [];
+  const originalEnv = {
+    HARUYUKI_HOME: process.env.HARUYUKI_HOME,
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+    HARUYUKI_LOCAL_BACKEND_EXPERIMENTAL:
+      process.env.HARUYUKI_LOCAL_BACKEND_EXPERIMENTAL,
+    LETTA_LOCAL_BACKEND_DIR: process.env.LETTA_LOCAL_BACKEND_DIR,
+  };
+
+  function useTempHome(): string {
+    const root = mkdtempSync(join(tmpdir(), "haruyuki-agent-info-parent-"));
+    tempRoots.push(root);
+    process.env.HARUYUKI_HOME = root;
+    process.env.HOME = root;
+    process.env.USERPROFILE = root;
+    delete process.env.HARUYUKI_LOCAL_BACKEND_EXPERIMENTAL;
+    delete process.env.LETTA_LOCAL_BACKEND_DIR;
+    return root;
+  }
+
+  afterEach(() => {
+    for (const [key, value] of Object.entries(originalEnv)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+    while (tempRoots.length > 0) {
+      const root = tempRoots.pop();
+      if (root && existsSync(root))
+        rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("appends the parent memory note after the memory directory line", () => {
+    const home = useTempHome();
+    const parentId = "agent-parent-pointer";
+    mkdirSync(join(home, "agents", parentId, "memory"), { recursive: true });
+
+    const context = buildAgentInfo({
+      agentInfo: {
+        id: "agent-child",
+        name: "Child",
+        lastRunAt: null,
+      },
+      parentAgentId: parentId,
+      parentMemoryRoot: join(home, "agents", parentId, "memory"),
+    });
+
+    expect(context).toContain("Parent memory");
+    expect(context).toContain(parentId);
+    expect(context).toContain(join(home, "agents", parentId, "memory"));
+    expect(context).toContain("Read and Glob");
+    expect(context).toContain("do not use Bash");
+  });
+
+  test("omits the parent memory note when no parent agent is given", () => {
+    useTempHome();
+
+    const context = buildAgentInfo({
+      agentInfo: {
+        id: "agent-child",
+        name: "Child",
+        lastRunAt: null,
+      },
+    });
+
+    expect(context).not.toContain("Parent memory");
+  });
+
+  test("omits the parent memory note when the directory does not exist", () => {
+    const home = useTempHome();
+    const parentId = "agent-parent-missing";
+
+    const context = buildAgentInfo({
+      agentInfo: {
+        id: "agent-child",
+        name: "Child",
+        lastRunAt: null,
+      },
+      parentAgentId: parentId,
+      parentMemoryRoot: join(home, "agents", parentId, "memory"),
+    });
+
+    expect(context).not.toContain("Parent memory");
+    expect(context).not.toContain(parentId);
   });
 });

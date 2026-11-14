@@ -17,6 +17,11 @@
       "minimum": 1,
       "description": "Maximum subagents running at once (default 16). Further agent() calls queue."
     },
+    "maxCostUsd": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Hard cap on priced spend for the whole run, in USD, estimated from the Agent SDK's reported cost. Checked after every subagent and decide() usage update: exceeding it interrupts in-flight agents and fails the run with `Workflow budget exceeded: $X of $Y`. Omit for no cap. Not enforced as a hard stop when any spend in the run is unpriced — the reported total is then a lower bound, and the run only logs a budget warning."
+    },
     "model": {
       "type": "string",
       "description": "Default model handle or alias for subagents (see `haruyuki model list`). Omit to inherit the invoking conversation's model; per-call opts.model overrides this."
@@ -25,6 +30,11 @@
       "type": "array",
       "items": { "type": "string" },
       "description": "Default tool allowlist for subagents (per-call opts.allowedTools overrides). Defaults to read-only: Read, Grep, Glob. Widen deliberately for workflows that must write."
+    },
+    "tools": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Built-in tools the workflow script itself may call through its `tools` global (e.g. [\"Read\", \"Grep\"]): `await tools.call(name, args)` or `await tools.<name>(args)`, plus `tools.list()` / `tools.describe(name)`. Omit or pass an empty array for no tool access — the script then has no `tools` global. Only the listed names are callable, and an unknown name fails the launch. Calls use the invoking turn's permission rules; a call that would need approval fails instead of prompting."
     }
   },
   "additionalProperties": false,

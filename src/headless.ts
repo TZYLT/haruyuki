@@ -830,7 +830,19 @@ export async function handleHeadlessCommand(
     computer: explicitEnvironmentSelector,
     ephemeral: values.ephemeral,
   });
-  validateRoutedDestinationFlags(values, usesRemoteEnvironment);
+  // The fatal-error handler installed by `telemetry.init()` intentionally
+  // swallows uncaught startup errors (it only records them locally), so a
+  // thrown validation error here would exit 1 with no message. Print the
+  // routed-destination rule instead: its whole purpose is to stop a
+  // "--no-wait" send from looking accepted.
+  try {
+    validateRoutedDestinationFlags(values, usesRemoteEnvironment);
+  } catch (error) {
+    console.error(
+      error instanceof Error ? `Error: ${error.message}` : String(error),
+    );
+    process.exit(1);
+  }
 
   // Resolve agent (same logic as interactive mode)
   let agent: AgentState | null = null;

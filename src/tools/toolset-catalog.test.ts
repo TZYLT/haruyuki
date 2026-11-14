@@ -81,6 +81,16 @@ test("DreamNote ships in every non-empty preset", () => {
   expect(TOOLSET_CATALOG.none.tools).not.toContain("DreamNote");
 });
 
+test("CodeMode ships in every non-empty preset", () => {
+  // U-25/D-12b: the scripted tool-composition entry point. It sits next to
+  // Workflow and is omitted from `none` like every other built-in.
+  expect(Object.hasOwn(TOOL_DEFINITIONS, "CodeMode")).toBe(true);
+  expect(TOOLSET_CATALOG.letta.tools).toContain("CodeMode");
+  expect(TOOLSET_CATALOG.default.tools).toContain("CodeMode");
+  expect(TOOLSET_CATALOG.codex.tools).toContain("CodeMode");
+  expect(TOOLSET_CATALOG.none.tools).not.toContain("CodeMode");
+});
+
 // The cross-agent send tool used to be asserted here. It required a Cloud
 // backend to send to another agent, so it was removed rather than shipped as a
 // tool that always returned an error. The presets are covered by the assertions

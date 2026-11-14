@@ -122,9 +122,13 @@ export function resolveMcpAgentId(
   agentId?: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
+  // An inherited MCP scope makes a fresh subagent read its parent's placement;
+  // explicit flags still win, and the worker's own identity stays the last
+  // fallback.
   return (
     agent ||
     agentId ||
+    env.HARUYUKI_MCP_AGENT_ID ||
     env.HARUYUKI_AGENT_ID ||
     env.AGENT_ID ||
     ""

@@ -66,6 +66,11 @@ export type {
   ExternalToolExecutor,
 } from "@/tools/external-tool-types";
 
+import {
+  deferToolContextRelease,
+  setRetainedContextReleaser,
+} from "@/tools/tool-context-retention";
+
 import { waitForToolCheckouts } from "@/utils/checkout-readiness";
 import { debugLog } from "@/utils/debug";
 import { refreshAndListSecrets } from "@/utils/secrets-store";
@@ -96,6 +101,10 @@ import {
   type PermissionModeState,
 } from "./permission-mode-state";
 import {
+  createScriptToolScope,
+  setScriptToolAccess,
+} from "./script-tool-scope";
+import {
   captureSecretRedactions,
   createScrubbedOutputStreamer,
   extractSecretEnvFromCommand,
@@ -115,6 +124,19 @@ import type { ToolsetName } from "./toolset-types";
 export { getInternalToolName, getServerToolName };
 
 export const TOOL_NAMES = Object.keys(TOOL_DEFINITIONS) as ToolName[];
+
+// The script scope is a leaf (see script-tool-scope.ts): install its access
+// here instead of letting it import this module, which would put the CodeMode
+// tool definition into a manager → tool-definitions → code-mode cycle.
+setScriptToolAccess({
+  getExecutionContextById,
+  checkToolPermission,
+  executeTool,
+});
+
+// A script Monitor holds the launching turn's context; the store owns the
+// delete, so the retention module takes it as a callback (no import back).
+setRetainedContextReleaser((id) => getExecutionContexts().delete(id));
 
 function resolvedModelForm(
   base: ModelFacingToolForm,
@@ -146,7 +168,7 @@ const STREAMING_SHELL_TOOLS = new Set([
   "Workflow",
 ]);
 /** Background tools whose completion notification targets the invoking scope. */
-const SCOPED_BACKGROUND_TOOLS = new Set(["Monitor", "Workflow"]);
+const SCOPED_BACKGROUND_TOOLS = new Set(["Monitor", "Workflow", "CodeMode"]);
 
 // Tools that write files — used to trigger onFileWrite broadcast after execution.
 const FILE_MUTATING_TOOLS = new Set(["Edit", "Write"]);
@@ -481,6 +503,8 @@ export function clearCapturedToolExecutionContexts(): void {
 }
 
 export function releaseToolExecutionContext(contextId: string): void {
+  // A script Monitor still runs on this turn's snapshot: release when it lets go.
+  if (deferToolContextRelease(contextId)) return;
   getExecutionContexts().delete(contextId);
 }
 
@@ -2244,6 +2268,37 @@ async function executeToolInner(
         if (parentScope) {
           enhancedArgs = { ...enhancedArgs, parentScope };
         }
+      }
+
+      // Background tools outside the shell family (CodeMode) still route their
+      // completion notification to the scope that launched them.
+      if (
+        !STREAMING_SHELL_TOOLS.has(internalName) &&
+        SCOPED_BACKGROUND_TOOLS.has(internalName) &&
+        scopedAgentId
+      ) {
+        const parentScope = options?.parentScope ?? {
+          agentId: scopedAgentId,
+          conversationId: executionScope.conversationId ?? "default",
+        };
+        enhancedArgs = { ...enhancedArgs, parentScope };
+      }
+
+      // CodeMode runs a script over this turn's snapshot. The scope arrives as
+      // a value rather than an import so `impl/code-mode.ts` does not pull
+      // `script-tool-scope.ts` (and through it, this module) into the tool
+      // definition graph.
+      if (
+        (internalName === "CodeMode" || internalName === "Workflow") &&
+        options?.toolContextId
+      ) {
+        enhancedArgs = {
+          ...enhancedArgs,
+          scriptToolScope: createScriptToolScope({
+            toolContextId: options.toolContextId,
+            agentId: scopedAgentId,
+          }),
+        };
       }
 
       // Correlate receipts with executor identity, never model-supplied fields.

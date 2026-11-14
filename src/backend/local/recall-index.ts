@@ -6,6 +6,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
+import { dedupeRecallRecords } from "@/reminders/recall-dedupe";
 import { isRecord } from "@/utils/type-guards";
 import type { LocalMessage } from "./local-message";
 import {
@@ -454,6 +455,13 @@ function emptyMaintenance(): RecallCorpusMaintenance {
  * Loads the complete index corpus for every conversation in scope, so the caller
  * can score against full-corpus document frequencies. A record is never
  * pre-filtered by the query here; candidates are the scorer's business.
+ *
+ * One filter *is* applied: a visible fork clones its parent's messages with the
+ * same role, timestamp and text, and the corpus keys its units on
+ * `(conversation, message)`, so the clones would otherwise be scored, counted
+ * twice in the document frequencies and injected twice. `dedupeRecallRecords`
+ * collapses them across conversations (never within one) and keeps the copy from
+ * `options.currentConversationId` when it is present.
  */
 export function loadRecallCorpus(
   storageDir: string,
@@ -515,5 +523,10 @@ export function loadRecallCorpus(
     }
   }
 
-  return { records, conversations, maintenance, unavailable };
+  return {
+    records: dedupeRecallRecords(records, options.currentConversationId),
+    conversations,
+    maintenance,
+    unavailable,
+  };
 }

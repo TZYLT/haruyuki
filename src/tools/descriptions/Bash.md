@@ -41,6 +41,7 @@ Usage notes:
     - DO NOT use newlines to separate commands (newlines are ok in quoted strings)
   - Each Bash call starts from the conversation's current working directory. A `cd` affects only that command and does not change the directory used by later tool calls.
   - To change the working directory for later tool calls, use `SetWorkingDirectory`. For a one-off command in another directory, use an absolute path or a command-specific option such as `git -C /path/to/repo status`.
+  - `$NAME` variables declared for the current agent are injected into the child process environment; names that are not declared are not injected. When a name is also declared as a secret, the secret wins and its value is redacted in the output.
 
 # Committing changes with git
 
@@ -80,7 +81,8 @@ Important notes:
 - If there are no changes to commit (i.e., no untracked files and no modifications), do not create an empty commit
 - In order to ensure good formatting, ALWAYS pass the commit message as a single-quoted string with embedded newlines, a la this example:
 <example>
-git commit -m 'Commit message here.'
+git commit -m 'Commit message here.
+{{COMMIT_TRAILER}}'
 </example>
 
 Use single quotes (not double quotes) and do NOT wrap the message in `$(...)` or backticks — single-quoting preserves the message verbatim (including `$VAR`, backticks, and other special characters) without needing escapes.

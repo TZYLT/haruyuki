@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "properties": {
+    "message": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "The message to leave for the target agent. Trimmed; 1–2000 characters. If the target is running in this process it is queued for delivery now; otherwise it is delivered as a reminder at the start of the target's next turn. It is not a memory write and a cross-process run is not promised immediate delivery."
+    },
+    "agent_id": {
+      "type": "string",
+      "description": "Target agent. Omit to address the agent that launched this turn (the parent). Cannot be the calling agent itself."
+    },
+    "conversation_id": {
+      "type": "string",
+      "description": "Target conversation. Only usable together with agent_id, or when it is the parent conversation (whose agent the environment names); the message is stored in the target agent's queue."
+    }
+  },
+  "required": ["message"],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

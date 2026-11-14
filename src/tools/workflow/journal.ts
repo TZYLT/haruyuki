@@ -26,6 +26,8 @@ export type JournalEntry =
       prompt: string;
       /** Present on a continuation attempt; outcome carries the same worker ID. */
       resumedConversationId?: string;
+      /** Priced cost the SDK reported for this worker, when it reported one. */
+      costUsd?: number;
       outcome: SubagentOutcome;
     }
   | {
@@ -35,6 +37,23 @@ export type JournalEntry =
       calibrated: boolean;
       valid: boolean;
       totalTokens: number;
+    }
+  | {
+      /** Written the moment a priced run crosses its maxCostUsd cap. */
+      kind: "budget";
+      maxCostUsd: number;
+      totalCostUsd: number;
+      unpriced: boolean;
+    }
+  | {
+      /**
+       * Written once when a budgeted run observes spend with no price. The
+       * budget is not enforced then: `totalCostUsd` is only a lower bound.
+       */
+      kind: "budget_warning";
+      maxCostUsd: number;
+      totalCostUsd: number;
+      unpriced: true;
     };
 
 export function defaultExecutionsDir(): string {

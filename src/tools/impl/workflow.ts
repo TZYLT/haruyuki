@@ -49,8 +49,11 @@ import type {
   WorkflowProgressEvent,
 } from "@/tools/workflow/types";
 import {
+  createWorkflowToolBindings,
   DEFAULT_MAX_CONCURRENT,
   executeWorkflow,
+  type WorkflowToolBindings,
+  type WorkflowToolScope,
 } from "@/tools/workflow/workflow-engine";
 import { addToMessageQueue } from "@/utils/message-queue-bridge";
 import {
@@ -73,12 +76,22 @@ interface WorkflowArgs {
   scriptPath?: string;
   args?: unknown;
   maxConcurrent?: number;
+  maxCostUsd?: number;
   model?: string;
   allowedTools?: string[];
+  /** Built-in tool names the script may reach through its `tools` global. */
+  tools?: string[];
   // Injected by the tool manager; not in the JSON schema.
   signal?: AbortSignal;
   onOutput?: (chunk: string, stream: "stdout" | "stderr") => void;
   parentScope?: { agentId: string; conversationId: string };
+  /**
+   * The invoking turn's script tool scope, injected by the manager exactly like
+   * CodeMode's. It arrives as a value rather than being built here: the manager
+   * owns the snapshot and the agent-id resolution, and both script hosts share
+   * one construction site.
+   */
+  scriptToolScope?: WorkflowToolScope;
 }
 
 interface WorkflowResult {
@@ -305,6 +318,10 @@ function formatCompletionResult(
       result: jsonSafe(run.result),
       agentsSpawned: run.agentsSpawned,
       totalTokens: run.totalTokens,
+      // Priced spend in USD. `unpriced` is the disclaimer: when true, treat
+      // this number as a lower bound, never as the run's bill.
+      total_cost_usd: run.totalCostUsd,
+      unpriced: run.unpriced,
     },
     null,
     2,
@@ -346,6 +363,58 @@ export async function workflow(args: WorkflowArgs): Promise<WorkflowResult> {
       toolReturn: "maxConcurrent must be a positive integer.",
       status: "error",
     };
+  }
+  if (
+    args.maxCostUsd !== undefined &&
+    (typeof args.maxCostUsd !== "number" ||
+      !Number.isFinite(args.maxCostUsd) ||
+      args.maxCostUsd <= 0)
+  ) {
+    return {
+      toolReturn: "maxCostUsd must be a positive number of USD.",
+      status: "error",
+    };
+  }
+  if (
+    args.tools !== undefined &&
+    (!Array.isArray(args.tools) ||
+      args.tools.some((name) => typeof name !== "string" || !name.trim()))
+  ) {
+    return {
+      toolReturn: "tools must be an array of non-empty built-in tool names.",
+      status: "error",
+    };
+  }
+
+  // Resolve the script's tool allowlist before any run exists: an unknown name
+  // is an authoring mistake that must surface in this tool result, not as a
+  // half-finished background run. Omitted or empty means the script gets no
+  // `tools` global at all.
+  const requestedTools = (args.tools ?? []).map((name) => name.trim());
+  let toolBindings: WorkflowToolBindings | undefined;
+  if (requestedTools.length > 0) {
+    if (!args.scriptToolScope) {
+      return {
+        toolReturn:
+          "Workflow `tools` needs the invoking turn's tool snapshot, and this call has none. Call the tool directly, or omit `tools`.",
+        status: "error",
+      };
+    }
+    const { bindings, unknown } = createWorkflowToolBindings(
+      args.scriptToolScope,
+      requestedTools,
+    );
+    if (!bindings || unknown.length > 0) {
+      const available = args.scriptToolScope
+        .listTools()
+        .map((tool) => tool.name)
+        .sort();
+      return {
+        toolReturn: `Unknown tool(s) for this workflow: ${unknown.join(", ")}. Available to this turn: ${available.join(", ") || "none"}.`,
+        status: "error",
+      };
+    }
+    toolBindings = bindings;
   }
 
   // Validate up front so authoring mistakes surface in the tool result
@@ -546,8 +615,11 @@ export async function workflow(args: WorkflowArgs): Promise<WorkflowResult> {
     script,
     args: scriptArgs,
     maxConcurrent: args.maxConcurrent ?? DEFAULT_MAX_CONCURRENT,
+    ...(args.maxCostUsd !== undefined ? { maxCostUsd: args.maxCostUsd } : {}),
     journalPath,
     signal: abortController.signal,
+    // A workflow script reaches tools only through the caller's allowlist.
+    ...(toolBindings ?? {}),
     onProgress: (event) => {
       recordWorkflowProgress(taskId, event);
       if (event.kind !== "log") publishProgress();

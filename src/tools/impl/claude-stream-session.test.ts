@@ -429,6 +429,136 @@ describe("Claude stream sessions", () => {
     expect(aborted).toBe(true);
   });
 
+  test("streams tool calls, tool results, then text to listeners", async () => {
+    const fixture = transportFixture();
+    const events: Array<Record<string, unknown>> = [];
+    const running = runClaudeTurn(
+      {
+        ...base,
+        prompt: "work",
+        sessionId: SESSION_ID,
+        listeners: {
+          onToolCall: (call) => events.push({ kind: "call", ...call }),
+          onToolResult: (result) => events.push({ kind: "result", ...result }),
+          onText: (text) => events.push({ kind: "text", text }),
+        },
+      },
+      { createTransport: () => fixture.transport },
+    );
+    await Bun.sleep(0);
+    fixture.emit({
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [
+          {
+            type: "tool_use",
+            id: "toolu_1",
+            name: "Bash",
+            input: { command: "ls" },
+          },
+        ],
+      },
+    });
+    fixture.emit({
+      type: "user",
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "toolu_1",
+            content: "a.txt",
+            is_error: false,
+          },
+        ],
+      },
+    });
+    fixture.emit({
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "done" }],
+      },
+    });
+    fixture.emit({ type: "result", is_error: false, result: "done" });
+
+    expect(await running).toMatchObject({ success: true, report: "done" });
+    expect(events).toEqual([
+      { kind: "call", id: "toolu_1", name: "Bash", input: { command: "ls" } },
+      {
+        kind: "result",
+        toolCallId: "toolu_1",
+        isError: false,
+        output: "a.txt",
+      },
+      { kind: "text", text: "done" },
+    ]);
+  });
+
+  test("keeps the turn result when a progress listener throws", async () => {
+    const fixture = transportFixture();
+    const running = runClaudeTurn(
+      {
+        ...base,
+        prompt: "work",
+        sessionId: SESSION_ID,
+        listeners: {
+          onToolCall: () => {
+            throw new Error("progress failed");
+          },
+          onText: () => {
+            throw new Error("progress failed");
+          },
+        },
+      },
+      { createTransport: () => fixture.transport },
+    );
+    await Bun.sleep(0);
+    fixture.emit({
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "toolu_2", name: "Read", input: {} },
+          { type: "text", text: "reading" },
+        ],
+      },
+    });
+    fixture.emit({ type: "result", is_error: false, result: "ok" });
+
+    expect(await running).toMatchObject({ success: true, report: "ok" });
+  });
+
+  test("ignores stream progress when no listeners are configured", async () => {
+    const fixture = transportFixture();
+    const running = runClaudeTurn(
+      { ...base, prompt: "work", sessionId: SESSION_ID },
+      { createTransport: () => fixture.transport },
+    );
+    await Bun.sleep(0);
+    fixture.emit({
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "toolu_3", name: "Read", input: {} },
+          { type: "text", text: "reading" },
+        ],
+      },
+    });
+    fixture.emit({
+      type: "user",
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "toolu_3" }],
+      },
+    });
+    fixture.emit({ type: "result", is_error: false, result: "ok" });
+
+    expect(await running).toMatchObject({ success: true, report: "ok" });
+  });
+
   test("cancellation settles failed and evicts the session", async () => {
     const fixture = transportFixture();
     let aborted = false;

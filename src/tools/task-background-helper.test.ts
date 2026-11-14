@@ -8,6 +8,7 @@ import {
 } from "@/agent/subagent-state";
 import type { SubagentResult } from "@/agent/subagents";
 import { runWithRuntimeContext } from "@/runtime-context";
+import { createExternalTaskEventListeners } from "@/tools/impl/external-tool-call";
 import {
   __resetBackgroundRetentionConfigForTests,
   __setBackgroundRetentionConfigForTests,
@@ -19,6 +20,7 @@ import {
   waitForBackgroundSubagentConversationId,
   waitForBackgroundSubagentLink,
 } from "@/tools/impl/task";
+import { taskEventsFileFor } from "@/tools/impl/task-transcript";
 import type { QueuedMessage } from "@/utils/message-queue-bridge";
 
 describe("spawnBackgroundSubagentTask", () => {
@@ -88,8 +90,13 @@ describe("spawnBackgroundSubagentTask", () => {
 
   afterEach(() => {
     for (const task of backgroundTasks.values()) {
-      if (existsSync(task.outputFile)) {
-        unlinkSync(task.outputFile);
+      for (const path of [
+        task.outputFile,
+        taskEventsFileFor(task.outputFile),
+      ]) {
+        if (existsSync(path)) {
+          unlinkSync(path);
+        }
       }
     }
     __resetBackgroundRetentionConfigForTests();
@@ -592,6 +599,87 @@ describe("spawnBackgroundSubagentTask", () => {
 
     const outputContent = readFileSync(launched.outputFile, "utf-8");
     expect(outputContent).toContain("[error] subagent exploded");
+  });
+
+  test("hands the output file to the worker and reports its event sidecar", async () => {
+    let reportedOutputFile: string | undefined;
+    const spawnSubagentImpl = mock(async () => {
+      if (!reportedOutputFile) {
+        throw new Error("output file was not wired before the worker started");
+      }
+      const listeners = createExternalTaskEventListeners(
+        reportedOutputFile,
+        "agent-events",
+      );
+      listeners.onToolCall?.({
+        id: "tool-1",
+        name: "Bash",
+        input: { command: "ls" },
+      });
+      listeners.onToolResult?.({
+        toolCallId: "tool-1",
+        isError: false,
+        output: "a.txt",
+      });
+      listeners.onText?.("finished");
+      return {
+        agentId: "agent-events",
+        conversationId: "default",
+        report: "finished",
+        success: true,
+      };
+    });
+
+    const launched = spawnBackgroundSubagentTask({
+      subagentType: "claude-code",
+      prompt: "Do it",
+      description: "Do it",
+      onOutputFile: (file) => {
+        reportedOutputFile = file;
+      },
+      deps: {
+        spawnSubagentImpl,
+        copyGitHubPullRequestTagsImpl: async () => {},
+        addToMessageQueueImpl,
+        formatTaskNotificationImpl,
+        runSubagentStopHooksImpl,
+        generateSubagentIdImpl,
+        registerSubagentImpl,
+        completeSubagentImpl,
+        getSubagentSnapshotImpl,
+      },
+    });
+
+    expect(reportedOutputFile).toBe(launched.outputFile);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const eventsFile = taskEventsFileFor(launched.outputFile);
+    const events = readFileSync(eventsFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(events.map((event) => event.type)).toEqual([
+      "tool_call",
+      "tool_result",
+      "text",
+      "notification",
+    ]);
+    expect(events[0]).toMatchObject({
+      seq: 1,
+      id: "tool-1",
+      name: "Bash",
+      input: { command: "ls" },
+    });
+    expect(events[1]).toMatchObject({
+      tool_call_id: "tool-1",
+      name: "Bash",
+      is_error: false,
+      output: "a.txt",
+    });
+    expect(events[3]).toMatchObject({ text: "[Task completed]" });
+
+    const outputContent = readFileSync(launched.outputFile, "utf-8");
+    expect(outputContent).toContain(`events_file=${eventsFile}`);
   });
 });
 

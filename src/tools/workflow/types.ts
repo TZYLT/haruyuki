@@ -73,6 +73,17 @@ export interface SubagentOutcome {
   durationMs?: number;
   /** Total tokens consumed by the subagent session (prompt + completion). */
   totalTokens?: number;
+  /**
+   * Priced cost the Agent SDK reported for this subagent session (USD), when
+   * it reported one. Absent is "no price observed", never "free".
+   */
+  totalCostUsd?: number;
+  /**
+   * True when this session burned usage that carried no price (a turn whose
+   * result message omitted `totalCostUsd`, or a stopped turn that never got
+   * one). `totalCostUsd` is then a lower bound, not the whole bill.
+   */
+  unpriced?: boolean;
 }
 
 /** Live signals a spawner may report while a subagent runs. */
@@ -97,7 +108,15 @@ export type SubagentSpawner = (
 export type WorkflowProgressEvent =
   | { kind: "phase"; title: string }
   | { kind: "log"; message: string }
-  | { kind: "decision_usage"; totalTokens: number }
+  | {
+      kind: "decision_usage";
+      totalTokens: number;
+      /**
+       * Run cumulative priced cost (USD) at the time of the event; omitted
+       * until the run has priced spend. `totalTokens` stays per-decision.
+       */
+      totalCostUsd?: number;
+    }
   | {
       kind: "agent";
       callIndex: number;
@@ -107,7 +126,33 @@ export type WorkflowProgressEvent =
       detail?: string;
       durationMs?: number;
       totalTokens?: number;
+      /**
+       * Run cumulative priced cost (USD) at the time of the event; omitted
+       * until the run has priced spend. `totalTokens` stays per-agent.
+       */
+      totalCostUsd?: number;
     };
+
+/** A tool a script may call, as exposed through the `tools` global. */
+export interface WorkflowToolInfo {
+  name: string;
+  description: string;
+}
+
+/** Structured result of a tool call: text content parts plus an error flag. */
+export interface WorkflowToolResult {
+  content: unknown[];
+  isError?: boolean;
+}
+
+/**
+ * Calls a tool by the name a script uses. Built-ins take their model-facing
+ * name; the caller decides how an unknown name is reported.
+ */
+export type WorkflowToolCaller = (
+  toolName: string,
+  args: unknown,
+) => Promise<unknown>;
 
 export interface RunWorkflowOptions {
   /** The workflow script source (plain JS, starting with the meta literal). */
@@ -120,13 +165,41 @@ export interface RunWorkflowOptions {
   maxTotalAgents?: number;
   /** Lifetime decision cap (runaway-loop backstop). Default 1000. */
   maxTotalDecisions?: number;
+  /**
+   * Hard cap on priced run spend, in USD. Checked after every usage update;
+   * the agent that crosses it aborts the run. Absent, 0, or any non-positive /
+   * non-finite value means "no budget". Never enforced while the run is
+   * `unpriced`: that total is a lower bound, so the engine only warns.
+   */
+  maxCostUsd?: number;
   /** JSONL file that receives one line per completed subagent call. */
   journalPath?: string;
   /** Abort signal for the whole run. */
   signal?: AbortSignal;
   /** Progress callback. */
   onProgress?: (event: WorkflowProgressEvent) => void;
+  /** Backs the `tools` global; injected by the caller (a script scope). */
+  callTool?: WorkflowToolCaller;
+  /** Tool names exposed on `tools`; any name outside it is `undefined` there. */
+  builtinToolNames?: readonly string[];
+  /** Lists the callable tools; backs `tools.list()` and `tools.describe()`. */
+  listTools?: () => WorkflowToolInfo[];
+  /** Lifetime tool-call cap for a tool script (runaway-loop backstop). Default 200. */
+  maxToolCalls?: number;
 }
+
+/** The options a tool script accepts: the tool-call half of a workflow run. */
+export type RunToolScriptOptions = Pick<
+  RunWorkflowOptions,
+  | "script"
+  | "args"
+  | "signal"
+  | "callTool"
+  | "listTools"
+  | "builtinToolNames"
+  | "onProgress"
+  | "maxToolCalls"
+>;
 
 export interface WorkflowExecutionResult {
   meta: WorkflowMeta;
@@ -135,6 +208,18 @@ export interface WorkflowExecutionResult {
   agentsSpawned: number;
   /** Sum of subagent and decision API token usage across the run. */
   totalTokens: number;
+  /**
+   * Priced USD cost across the run: the Agent SDK's `totalCostUsd` for
+   * subagents plus the decisions API's `usage.cost`, both treated as USD. Read
+   * it together with `unpriced`: it is a lower bound when `unpriced` is true.
+   */
+  totalCostUsd: number;
+  /**
+   * True when some spend in the run carried no price (a subagent whose result
+   * message omitted `totalCostUsd`, or a subagent stopped before its result
+   * arrived). Only then may a budget check fall back to `totalTokens`.
+   */
+  unpriced: boolean;
 }
 
 // ── Structural view of the Letta Agent SDK surface the engine touches ──────
@@ -151,6 +236,11 @@ export interface SdkStreamMessage {
   errorDetail?: string;
   structuredOutput?: unknown;
   durationMs?: number;
+  /**
+   * Priced cost for the whole turn (USD), present on `type: "result"` messages
+   * from SDK releases that report it. Absent means unknown, not zero.
+   */
+  totalCostUsd?: number;
   /** Raw Letta stream payload for `type: "stream_event"` messages. */
   event?: Record<string, unknown>;
   /** Tool call details for `type: "tool_call"` / `"tool_result"` messages. */

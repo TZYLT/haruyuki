@@ -1,7 +1,9 @@
+import { applyCommitTrailer } from "./commit-trailer";
 import { defineTool, type ToolAssets } from "./define-tool";
 import ApplyPatchDescription from "./descriptions/ApplyPatch.md";
 import AskUserQuestionDescription from "./descriptions/AskUserQuestion.md";
 import BashDescription from "./descriptions/Bash.md";
+import CodeModeDescription from "./descriptions/CodeMode.md";
 import DreamAuthorizationDescription from "./descriptions/DreamAuthorization.md";
 import DreamDoneDescription from "./descriptions/DreamDone.md";
 import DreamNoteDescription from "./descriptions/DreamNote.md";
@@ -20,6 +22,7 @@ import ReadDescription from "./descriptions/Read.md";
 import ReadArtifactFileDescription from "./descriptions/ReadArtifactFile.md";
 import ReadLSPDescription from "./descriptions/ReadLSP.md";
 import RecallSearchDescription from "./descriptions/RecallSearch.md";
+import SendAgentMessageDescription from "./descriptions/SendAgentMessage.md";
 import SessionReadDescription from "./descriptions/SessionRead.md";
 import SetWorkingDirectoryDescription from "./descriptions/SetWorkingDirectory.md";
 import SkillDescription from "./descriptions/Skill.md";
@@ -43,6 +46,7 @@ import { apply_patch } from "./impl/apply-patch";
 import { read_artifact_file, write_artifact_file } from "./impl/artifact-files";
 import { ask_user_question_async } from "./impl/ask-user-question";
 import { bash } from "./impl/bash";
+import { code_mode } from "./impl/code-mode";
 import { dream_authorization } from "./impl/dream-authorization";
 import { dream_done } from "./impl/dream-done";
 import { dream_note } from "./impl/dream-note";
@@ -60,6 +64,7 @@ import { monitor } from "./impl/monitor";
 import { read } from "./impl/read";
 import { read_lsp } from "./impl/read-lsp";
 import { recall_search } from "./impl/recall-search";
+import { send_agent_message } from "./impl/send-agent-message";
 import { session_read } from "./impl/session-read";
 import { set_working_directory } from "./impl/set-working-directory";
 import { skill } from "./impl/skill";
@@ -81,6 +86,7 @@ import { write } from "./impl/write";
 import ApplyPatchSchema from "./schemas/ApplyPatch.json";
 import AskUserQuestionSchema from "./schemas/AskUserQuestion.json";
 import BashSchema from "./schemas/Bash.json";
+import CodeModeSchema from "./schemas/CodeMode.json";
 import DreamAuthorizationSchema from "./schemas/DreamAuthorization.json";
 import DreamDoneSchema from "./schemas/DreamDone.json";
 import DreamNoteSchema from "./schemas/DreamNote.json";
@@ -99,6 +105,7 @@ import ReadSchema from "./schemas/Read.json";
 import ReadArtifactFileSchema from "./schemas/ReadArtifactFile.json";
 import ReadLSPSchema from "./schemas/ReadLSP.json";
 import RecallSearchSchema from "./schemas/RecallSearch.json";
+import SendAgentMessageSchema from "./schemas/SendAgentMessage.json";
 import SessionReadSchema from "./schemas/SessionRead.json";
 import SetWorkingDirectorySchema from "./schemas/SetWorkingDirectory.json";
 import SkillSchema from "./schemas/Skill.json";
@@ -133,14 +140,14 @@ ${WINDOWS_UNIFIED_EXEC_GUIDANCE}`;
 export function buildBashDescriptionForPlatform(
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const baseDescription = BashDescription.trim();
+  const baseDescription = applyCommitTrailer(BashDescription.trim());
   return platform === "win32"
     ? `${baseDescription}\n\n${WINDOWS_BASH_EXECUTION_GUIDANCE}`
     : baseDescription;
 }
 
 function execCommandDescription(): string {
-  const baseDescription = ExecCommandDescription.trim();
+  const baseDescription = applyCommitTrailer(ExecCommandDescription.trim());
   return process.platform === "win32"
     ? `${baseDescription}\n\n${WINDOWS_UNIFIED_EXEC_GUIDANCE}`
     : baseDescription;
@@ -264,6 +271,11 @@ const toolDefinitions = {
     description: SessionReadDescription.trim(),
     impl: session_read,
   }),
+  SendAgentMessage: defineTool({
+    schema: SendAgentMessageSchema,
+    description: SendAgentMessageDescription.trim(),
+    impl: send_agent_message,
+  }),
   SetWorkingDirectory: defineTool({
     schema: SetWorkingDirectorySchema,
     description: SetWorkingDirectoryDescription.trim(),
@@ -298,6 +310,11 @@ const toolDefinitions = {
     schema: TaskUpdateSchema,
     description: TaskUpdateDescription.trim(),
     impl: task_update,
+  }),
+  CodeMode: defineTool({
+    schema: CodeModeSchema,
+    description: CodeModeDescription.trim(),
+    impl: code_mode,
   }),
   Workflow: defineTool({
     schema: WorkflowSchema,

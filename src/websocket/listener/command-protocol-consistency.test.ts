@@ -42,7 +42,10 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { WsProtocolCommandType } from "@/types/protocol_v2";
-import { parseServerMessage } from "@/websocket/listener/protocol-inbound";
+import {
+  isWriteFileCommand,
+  parseServerMessage,
+} from "@/websocket/listener/protocol-inbound";
 
 /**
  * One key per union member. The `satisfies` clause is half of the consistency
@@ -463,5 +466,35 @@ describe("union ↔ guard consistency", () => {
         ),
       ),
     ).toBeNull();
+  });
+});
+
+describe("write_file optional fields (U-28a)", () => {
+  const base = {
+    type: "write_file",
+    path: "/tmp/a",
+    content: "aGk=",
+    request_id: "r",
+  };
+
+  test("accepts the utf8 shape and the base64 shape", () => {
+    expect(isWriteFileCommand(base)).toBe(true);
+    expect(
+      isWriteFileCommand({
+        ...base,
+        encoding: "base64",
+        append: true,
+        move_to: "/tmp/b",
+      }),
+    ).toBe(true);
+  });
+
+  test("rejects an unknown encoding or a non-boolean append", () => {
+    expect(isWriteFileCommand({ ...base, encoding: "hex" })).toBe(false);
+    expect(isWriteFileCommand({ ...base, append: "yes" })).toBe(false);
+  });
+
+  test("rejects a non-string move_to", () => {
+    expect(isWriteFileCommand({ ...base, move_to: 1 })).toBe(false);
   });
 });

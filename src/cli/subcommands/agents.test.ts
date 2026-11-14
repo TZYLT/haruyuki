@@ -1,5 +1,31 @@
 import { describe, expect, test } from "bun:test";
+import { runAgentsSubcommand } from "@/cli/subcommands/agents";
 import { buildAgentConfigReport } from "@/cli/subcommands/model";
+
+function captureConsole(): {
+  err: string[];
+  out: string[];
+  restore: () => void;
+} {
+  const out: string[] = [];
+  const err: string[] = [];
+  const originalLog = console.log;
+  const originalError = console.error;
+  console.log = (...args: unknown[]) => {
+    out.push(args.map(String).join(" "));
+  };
+  console.error = (...args: unknown[]) => {
+    err.push(args.map(String).join(" "));
+  };
+  return {
+    err,
+    out,
+    restore: () => {
+      console.log = originalLog;
+      console.error = originalError;
+    },
+  };
+}
 
 describe("buildAgentConfigReport", () => {
   test("reports agent defaults and redacts credential fields", () => {
@@ -151,5 +177,43 @@ describe("buildAgentConfigReport", () => {
         model_settings: { provider_type: "openai" },
       },
     });
+  });
+});
+
+describe("agents subcommand --body wiring", () => {
+  test("documents --body in create help", async () => {
+    const output = captureConsole();
+    let exitCode = 0;
+    try {
+      exitCode = await runAgentsSubcommand(["create", "--help"]);
+    } finally {
+      output.restore();
+    }
+
+    expect(exitCode).toBe(0);
+    expect(output.err).toEqual([]);
+    const usage = output.out.join("\n");
+    expect(usage).toContain("--body <file|->");
+    expect(usage).toContain('from stdin when the value is "-"');
+    expect(usage).toContain("Mutually exclusive");
+  });
+
+  test("exits 1 when --body is combined with --name", async () => {
+    const output = captureConsole();
+    let exitCode = 0;
+    try {
+      exitCode = await runAgentsSubcommand([
+        "create",
+        "--body",
+        "-",
+        "--name",
+        "bespoke",
+      ]);
+    } finally {
+      output.restore();
+    }
+
+    expect(exitCode).toBe(1);
+    expect(output.err).toEqual(["--body cannot be combined with --name"]);
   });
 });

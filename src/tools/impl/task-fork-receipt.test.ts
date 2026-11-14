@@ -337,6 +337,9 @@ describe("fork launch receipt", () => {
         hidden: true,
         // F-01 provenance: a task fork is a background producer.
         origin: "background",
+        // Task spells the fork default out (U-21c) so a backend default change
+        // cannot silently turn a Task fork into a context-only fork.
+        contextMode: "inherited-history",
         signal: undefined,
       });
       expect(spawnProcess).toHaveBeenCalledTimes(1);

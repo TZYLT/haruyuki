@@ -13,6 +13,10 @@ import {
   type NotificationScope,
   resolveNotificationScope,
 } from "@/utils/task-notifications.js";
+import {
+  resolveVariableAgentId,
+  resolveVariableEnvFromCommand,
+} from "@/utils/variables-substitution";
 import { noteExpectedWorktreeForLauncher } from "@/websocket/listener/worktree-ownership";
 import {
   appendToOutputFile,
@@ -385,15 +389,24 @@ function buildExplicitShellLauncher(
   return [shell, shellCommandFlag(shell, login), cmd];
 }
 
-function buildExecLaunchers(args: ExecCommandArgs): string[][] {
+/**
+ * Build the candidate launchers for one invocation.
+ *
+ * `env` is the merged child environment (shell env, then agent variables, then
+ * secrets) used by the Windows command-safety check; `envAliases` names every
+ * entry injected for this invocation so PowerShell's `$NAME = $env:NAME` prelude
+ * covers variables as well as secrets.
+ */
+function buildExecLaunchers(
+  args: ExecCommandArgs,
+  env: NodeJS.ProcessEnv,
+  envAliases: string[],
+): string[][] {
   const login = args.login ?? true;
-  const envAliases = args.secretEnv ? Object.keys(args.secretEnv) : undefined;
   if (!args.shell?.trim() || isPowerShell(args.shell)) {
     assertSafeWindowsCommand(args.cmd, {
       cwd: resolveShellWorkdir(args.workdir),
-      env: args.secretEnv
-        ? { ...getShellEnv(), ...args.secretEnv }
-        : getShellEnv(),
+      env,
     });
   }
   if (args.shell?.trim()) {
@@ -630,12 +643,23 @@ async function startExecSession(args: ExecCommandArgs): Promise<ExecSession> {
   const id = getNextExecSessionId();
   const outputFile = createBackgroundOutputFile(`exec_${id}`);
   const cwd = resolveShellWorkdir(args.workdir);
-  const env = { ...getShellEnv(), ...(args.secretEnv ?? {}) };
+  const baseShellEnv = getShellEnv();
+  // Variables first, then secrets: a name present in both tables must resolve to
+  // the secret value, which is the one the output scrubber redacts. Only the
+  // secret table feeds the redaction map.
+  const injectedEnv: Record<string, string> = {
+    ...resolveVariableEnvFromCommand(
+      args.cmd,
+      resolveVariableAgentId(args.parentScope?.agentId, baseShellEnv),
+    ),
+    ...(args.secretEnv ?? {}),
+  };
+  const env = { ...baseShellEnv, ...injectedEnv };
   const redactions = captureSecretRedactions(
     args.secretEnv ?? {},
     args.parentScope?.agentId,
   );
-  const launchers = buildExecLaunchers(args);
+  const launchers = buildExecLaunchers(args, env, Object.keys(injectedEnv));
   const rawLauncher = selectAvailableShellLauncher(launchers, env);
   if (!rawLauncher) {
     throw new Error("Command must be a non-empty string");

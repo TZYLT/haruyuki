@@ -2,6 +2,7 @@
 // Generates agent info system reminder (agent identity, memory dir)
 
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
+import { buildParentMemoryNote } from "@/agent/parent-memory-note";
 import { isLocalBackendEnvEnabled } from "@/backend/local/paths";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { settingsManager } from "@/settings-manager";
@@ -16,6 +17,14 @@ export interface AgentInfo {
 export interface AgentInfoOptions {
   agentInfo: AgentInfo;
   conversationId?: string;
+  /**
+   * Spawning agent's id, from `HARUYUKI_PARENT_AGENT_ID`. When set and the
+   * parent's memory directory exists, a read-only pointer to it is appended
+   * after the memory-directory line (D-04 / U-20).
+   */
+  parentAgentId?: string;
+  /** Override the parent memory root; defaults to the scoped memory root. */
+  parentMemoryRoot?: string;
 }
 
 /**
@@ -82,8 +91,13 @@ export function buildAgentInfo(options: AgentInfoOptions): string {
       ? `\n- **Conversation ID (also stored in \`CONVERSATION_ID\` env var)**: ${conversationId}`
       : "";
 
+    const parentMemoryNote = options.parentAgentId?.trim()
+      ? buildParentMemoryNote(options.parentAgentId, options.parentMemoryRoot)
+      : undefined;
+    const parentMemoryLine = parentMemoryNote ? `\n- ${parentMemoryNote}` : "";
+
     return `${SYSTEM_REMINDER_OPEN} This is an automated message providing information about you.
-- **Agent ID (also stored in \`AGENT_ID\` env var)**: ${agentInfo.id}${convLine}${memoryDirLine}
+- **Agent ID (also stored in \`AGENT_ID\` env var)**: ${agentInfo.id}${convLine}${memoryDirLine}${parentMemoryLine}
 - **Agent name**: ${agentInfo.name || "(unnamed)"} (the user can change this with /rename)
 - **Agent description**: ${agentInfo.description || "(no description)"} (the user can change this with /description)
 - **Last message**: ${lastRunInfo}

@@ -56,7 +56,7 @@ import { updateProjectSettings } from "@/settings";
 import { settingsManager } from "@/settings-manager";
 import type { PreparedScopeToolContext } from "@/tools/toolset";
 import { debugLog, debugWarn } from "@/utils/debug";
-
+import { forkConversationForBtw } from "./btw-fork";
 import { clearTranscriptScreen } from "./clear-transcript-screen";
 import { LLM_API_ERROR_MAX_RETRIES } from "./constants";
 import { uid } from "./ids";
@@ -201,16 +201,14 @@ export function useConversationSwitching(ctx: ConversationSwitchingContext) {
       setBtwState({ status: "forking", question });
 
       try {
-        const isDefault = conversationIdRef.current === "default";
-
         const backend = getBackend();
 
-        // Fork the conversation
-        const forked = await backend.forkConversation(
+        // Fork only the current context, not the full transcript: /btw answers
+        // a side question about what is on screen now.
+        const forked = await forkConversationForBtw(
+          backend,
           conversationIdRef.current,
-          {
-            ...(isDefault ? { agentId } : {}),
-          },
+          { agentId },
         );
 
         debugLog("btw", "forked conversationId=%s", forked.id);

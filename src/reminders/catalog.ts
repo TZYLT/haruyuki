@@ -9,6 +9,7 @@ export type SharedReminderId =
   | "session-context"
   | "conversation-bootstrap"
   | "agent-info"
+  | "agent-messages"
   | "secrets-info"
   | "mcp-servers-info"
   | "permission-mode"
@@ -46,6 +47,19 @@ export const SHARED_REMINDER_CATALOG: ReadonlyArray<SharedReminderDefinition> =
     {
       id: "agent-info",
       description: "Agent identity (ID, name, server, memory dir)",
+      modes: [
+        "interactive",
+        "headless-one-shot",
+        "headless-bidirectional",
+        "listen",
+      ],
+    },
+    // Drained every turn (the queue is the state), so no first-turn gate. Sits
+    // right after the identity block: who is speaking is context for the words
+    // that follow, including another agent's message.
+    {
+      id: "agent-messages",
+      description: "Queued messages from other agents, delivered once",
       modes: [
         "interactive",
         "headless-one-shot",

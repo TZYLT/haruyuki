@@ -15,16 +15,20 @@ import {
 import { formatTopicNudgeReminder } from "@/cli/helpers/topic-nudge";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { experimentManager } from "@/experiments/manager";
+import { getMcpScopeAgentId } from "@/mcp-scope";
 import { permissionMode } from "@/permissions/mode";
 import {
   readEmbeddingSettings,
   readRecallSettings,
   recallOptionsFromSettings,
 } from "@/recall-settings";
+import { getRuntimeContext } from "@/runtime-context";
+import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
 import { shouldAdvertiseTopicMarking } from "@/settings-tool-gates";
 import { debugLog } from "@/utils/debug";
 import type { ShellContext } from "@/utils/shell-context";
+import { buildAgentMessagesReminder } from "./agent-messages-reminder";
 import {
   SHARED_REMINDER_CATALOG,
   type SharedReminderId,
@@ -100,6 +104,13 @@ async function buildAgentInfoReminder(
       lastRunAt: context.agent.lastRunAt,
     },
     conversationId: context.agent.conversationId,
+    // The spawning agent's id is execution-scoped, never ambient: resolve it
+    // from this turn's runtime settings so a stale value cannot leak across
+    // turns (D-04 / U-20).
+    parentAgentId: getRuntimeExecutionEnv(
+      process.env,
+      getRuntimeContext()?.executionSettings,
+    ).HARUYUKI_PARENT_AGENT_ID,
   });
 
   context.state.hasSentAgentInfo = true;
@@ -210,7 +221,7 @@ export async function buildMcpServersInfoReminderText(
 ): Promise<string | null> {
   try {
     const uniqueEntries = await listMcpServersForAgent(
-      context.agent.id,
+      getMcpScopeAgentId(context.agent.id),
       context.state,
       deps,
     );
@@ -700,6 +711,7 @@ export const sharedReminderProviders: Record<
   SharedReminderProvider
 > = {
   "agent-info": buildAgentInfoReminder,
+  "agent-messages": buildAgentMessagesReminder,
   "conversation-bootstrap": buildConversationBootstrapReminderPart,
   "secrets-info": buildSecretsInfoReminder,
   "mcp-servers-info": buildMcpServersInfoReminder,

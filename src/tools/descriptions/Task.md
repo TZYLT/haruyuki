@@ -19,7 +19,8 @@ When using the Agent tool, you must specify a subagent_type parameter to select 
 - Always include a short description (3-5 words) summarizing what the agent will do
 - Launch multiple agents concurrently whenever possible, to maximize performance; to do that, use a single message with multiple tool uses
 - When the agent is done, it will return a single message back to you along with its conversation ID. The result returned by the agent is not visible to the user. To show the user the result, you should send a text message back to the user with a concise summary of the result.
-- Agents always run in the background. The tool result includes a task ID and an output_file path, and you will be notified automatically via a <task-notification> message when it completes, so there is no need to poll. The output file receives the report when the agent finishes; it has no interim progress. You can continue working while agents run.
+- Agents run in the background. The tool result includes a task ID and an output_file path, and you will be notified automatically via a <task-notification> message when it completes, so there is no need to poll. The output file receives the report when the agent finishes; it has no interim progress. You can continue working while agents run.
+- If you are yourself a subagent, Agent runs in the foreground instead: the call returns the child's final report. Several Agent calls in one message still run in parallel.
 - Agents can be resumed using the `conversation_id` parameter by passing the conversation ID from a previous invocation. When resumed, the agent continues with its full previous context preserved.
 - Provide clear, detailed prompts so the agent can work autonomously and return exactly the information you need.
 - Agents with "access to current context" can see the full conversation history before the tool call. When using these agents, you can write concise prompts that reference earlier context (e.g., "investigate the error discussed above") instead of repeating information. The agent will receive all prior messages and understand the context.
@@ -30,9 +31,9 @@ When using the Agent tool, you must specify a subagent_type parameter to select 
 
 ## External Coding Agents
 
-Use `subagent_type: "claude-code"` or `subagent_type: "codex"` to start a coding worker through the corresponding locally installed CLI. These types use the same background task lifecycle and completion notifications as Haruyuki subagents, but they do not create haruyuki agents or conversations. Do not combine them with `agent_id` or `conversation_id`. External coding workers always run on the current machine and do not accept the remote-machine option.
+Use `subagent_type: "claude-code"` or `subagent_type: "codex"` to start a coding worker through the corresponding locally installed CLI, and `subagent_type: "opencode"` for a local OpenCode server: the task runs in the background and can be steered. These types use the same background task lifecycle and completion notifications as Haruyuki subagents, but they do not create haruyuki agents or conversations. Do not combine them with `agent_id` or `conversation_id`. External coding workers always run on the current machine and do not accept the remote-machine option.
 
-The initial receipt includes a synthetic `claude_...` or `codex_...` agent ID as soon as the native session starts. That ID addresses the worker for the CLI's own bookkeeping; steering an active external worker from a tool call is not supported by this CLI.
+The initial receipt includes a synthetic `claude_...`, `codex_...` or `opencode_...` agent ID as soon as the native session starts. That ID addresses the worker for the CLI's own bookkeeping; steering an active external worker from a tool call is not supported by this CLI. An `opencode_...` ID addresses a session on the managed local OpenCode server, where a follow-up message is steered into the live turn while it is busy and starts a new turn on the same session when it is idle.
 
 External coding agents can receive the current agent's MCP discovery metadata and use the existing `haruyuki mcp` CLI through their shell:
 
@@ -50,7 +51,7 @@ Agent({
 
 `mcp: { inherit: true }` advertises every MCP server currently available to the parent agent. Adding `servers` advertises exactly that named subset and fails before launch if a requested server is unavailable. This passes discovery metadata, not new authorization; the worker calls tools through `haruyuki mcp` under the parent agent identity.
 
-`model` is only meaningful for these two types: it is handed to the CLI's own model flag (for example `claude --model opus`). Haruyuki subagents have no model argument — they always inherit the parent conversation's model, and passing `model` for any other subagent_type fails the launch.
+`model` is only meaningful for these three types: it is handed to the CLI's own model flag (for example `claude --model opus`), or, for `opencode`, passed as `provider/model` to the OpenCode server. Haruyuki subagents have no model argument — they always inherit the parent conversation's model, and passing `model` for any other subagent_type fails the launch.
 
 ## Deploying an Existing Agent
 
@@ -153,6 +154,22 @@ Agent({ subagent_type: "fork", description: "Implement component B", prompt: "..
 ```
 
 Note: `fork` cannot be combined with `agent_id` or `conversation_id`.
+
+### Choosing what the fork copies (`context_mode`)
+
+By default a fork copies the parent's full history (`inherited-history`). Pass `context_mode: "inherited-context"` when the subagent only needs the current context window — the messages that would be sent to the model right now — instead of the whole transcript. That is cheaper and is usually enough for "continue from what we are looking at" work; use the default when the task depends on decisions or details from earlier in the conversation.
+
+```typescript
+// Context-only fork: answer/continue from what is currently in context
+Agent({
+  subagent_type: "fork",
+  context_mode: "inherited-context",
+  description: "Continue current refactor",
+  prompt: "Continue the refactor described above."
+})
+```
+
+`context_mode` is only read by subagent types that fork the parent conversation; passing it to any other subagent type is ignored. The provenance-only `standalone` mode is not accepted by this tool.
 
 ## Running on Another Computer
 

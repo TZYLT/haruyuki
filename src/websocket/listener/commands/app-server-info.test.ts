@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { APP_SERVER_PROTOCOL_VERSION } from "@/types/app-server-info";
+import {
+  APP_SERVER_PROTOCOL_VERSION,
+  isAppServerInfoResponseMessage,
+} from "@/types/app-server-info";
 import { parseServerMessage } from "@/websocket/listener/protocol-inbound";
 import { buildAppServerInfoResponse } from "./app-server-info";
 
@@ -51,9 +54,44 @@ describe("app-server info protocol", () => {
         runtime_workspace_sandbox: true,
         runtime_external_tools_update: true,
         structured_outputs: false,
+        write_file_base64: true,
         split_channels: false,
       },
     });
+  });
+
+  test("advertises base64 write_file support on both backends", () => {
+    for (const backend of ["local", "api"] as const) {
+      const response = buildAppServerInfoResponse(
+        { type: "app_server_info", request_id: `info-base64-${backend}` },
+        { backend, version: "0.32.14" },
+      );
+      expect(response.capabilities.write_file_base64).toBe(true);
+      expect(isAppServerInfoResponseMessage(response)).toBe(true);
+    }
+  });
+
+  test("write_file_base64 stays an optional boolean capability", () => {
+    const response = buildAppServerInfoResponse(
+      { type: "app_server_info", request_id: "info-guard" },
+      { backend: "local", version: "0.29.1" },
+    );
+    const olderCapabilities: Record<string, unknown> = {
+      ...response.capabilities,
+    };
+    delete olderCapabilities.write_file_base64;
+    expect(
+      isAppServerInfoResponseMessage({
+        ...response,
+        capabilities: olderCapabilities,
+      }),
+    ).toBe(true);
+    expect(
+      isAppServerInfoResponseMessage({
+        ...response,
+        capabilities: { ...response.capabilities, write_file_base64: "yes" },
+      }),
+    ).toBe(false);
   });
 
   test("advertises structured outputs only for the API backend", () => {

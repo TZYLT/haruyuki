@@ -14,6 +14,23 @@ describe("MCP command input", () => {
     ).toBe("agent-2");
   });
 
+  test("an inherited MCP scope outranks AGENT_ID while flags stay on top", () => {
+    const env = {
+      HARUYUKI_MCP_AGENT_ID: "parent",
+      HARUYUKI_AGENT_ID: "worker",
+      AGENT_ID: "generic",
+    };
+    expect(resolveMcpAgentId(undefined, undefined, env)).toBe("parent");
+    expect(resolveMcpAgentId("agent-flag", undefined, env)).toBe("agent-flag");
+    expect(resolveMcpAgentId(undefined, "agent-alias", env)).toBe(
+      "agent-alias",
+    );
+    // Without a scope the worker's own identity still resolves as before.
+    expect(
+      resolveMcpAgentId(undefined, undefined, { HARUYUKI_AGENT_ID: "worker" }),
+    ).toBe("worker");
+  });
+
   test("loads inline, file, and stdin JSON objects", async () => {
     await expect(
       loadMcpToolArgs('{"query":"letta"}', undefined, {}),

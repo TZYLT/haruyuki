@@ -14,6 +14,7 @@ import {
   PROVIDERS_ONLY_MOD_CAPABILITY_PROFILE,
 } from "@/mods/capabilities";
 import { HARUYUKI_DISABLE_MODS_ENV } from "@/mods/disable";
+import { SUBAGENT_DEPTH_ENV } from "@/tools/subagent-tool-policy";
 import {
   DREAM_RUN_ID_ENV,
   DREAM_TIER_ENV,
@@ -46,6 +47,138 @@ describe("composeSubagentChildEnv", () => {
     });
     expect(isMemoryWorkerSession(other)).toBe(false);
   });
+
+  test("a child inherits the parent's MCP scope without changing its own identity", () => {
+    const env = composeSubagentChildEnv({
+      parentProcessEnv: { HARUYUKI_AGENT_ID: "child-owned-agent-id" },
+      parentAgentId: PARENT_ID,
+      subagentType: "general-purpose",
+      launchProfile: "default",
+      inheritedPrimaryRoot: null,
+    });
+    // The scope is the spawning agent; the worker's own identity is untouched.
+    expect(env.HARUYUKI_MCP_AGENT_ID).toBe(PARENT_ID);
+    expect(env.HARUYUKI_AGENT_ID).toBe("child-owned-agent-id");
+    expect(env.HARUYUKI_PARENT_AGENT_ID).toBe(PARENT_ID);
+  });
+
+  test("a nested child keeps the root MCP scope, not the intermediate agent", () => {
+    const rootScope = "agent-root-scope";
+    const child = composeSubagentChildEnv({
+      parentProcessEnv: {},
+      parentAgentId: rootScope,
+      subagentType: "general-purpose",
+      launchProfile: "default",
+      inheritedPrimaryRoot: null,
+    });
+    expect(child.HARUYUKI_MCP_AGENT_ID).toBe(rootScope);
+
+    // The intermediate child has no MCP servers of its own, so its own id is
+    // never the scope its own children read.
+    const grandchild = composeSubagentChildEnv({
+      parentProcessEnv: {
+        ...child,
+        HARUYUKI_AGENT_ID: "intermediate-child-id",
+      },
+      parentAgentId: "intermediate-child-id",
+      subagentType: "general-purpose",
+      launchProfile: "default",
+      inheritedPrimaryRoot: null,
+    });
+    expect(grandchild.HARUYUKI_MCP_AGENT_ID).toBe(rootScope);
+    expect(grandchild.HARUYUKI_PARENT_AGENT_ID).toBe("intermediate-child-id");
+  });
+
+  test("a child without a parent agent gets no MCP scope at all", () => {
+    const env = composeSubagentChildEnv({
+      parentProcessEnv: { HARUYUKI_MCP_AGENT_ID: "stale-scope" },
+      parentAgentId: undefined,
+      subagentType: "general-purpose",
+      launchProfile: "default",
+      inheritedPrimaryRoot: null,
+    });
+    expect(env.HARUYUKI_MCP_AGENT_ID).toBeUndefined();
+  });
+
+  test("memory subagents never inherit the parent's MCP scope", () => {
+    for (const subagentType of ["memory", "reflection", "init"]) {
+      const env = composeSubagentChildEnv({
+        parentProcessEnv: { HARUYUKI_MCP_AGENT_ID: "stale-scope" },
+        parentAgentId: PARENT_ID,
+        subagentType,
+        launchProfile: "memory-subagent",
+        inheritedPrimaryRoot: PARENT_MEMORY_DIR,
+      });
+      expect(env.HARUYUKI_MCP_AGENT_ID).toBeUndefined();
+      expect(env.HARUYUKI_PARENT_AGENT_ID).toBe(PARENT_ID);
+    }
+  });
+  test("a child's depth is its parent's depth plus one", () => {
+    const child = composeSubagentChildEnv({
+      parentProcessEnv: {},
+      parentAgentId: PARENT_ID,
+      subagentType: "general-purpose",
+      launchProfile: "default",
+      inheritedPrimaryRoot: null,
+    });
+    expect(child[SUBAGENT_DEPTH_ENV]).toBe("1");
+  });
+
+  test("root -> child -> grandchild counts 1 then 2", () => {
+    const child = composeSubagentChildEnv({
+      parentProcessEnv: {},
+      parentAgentId: "agent-root",
+      subagentType: "general-purpose",
+      launchProfile: "default",
+      inheritedPrimaryRoot: null,
+    });
+    expect(child[SUBAGENT_DEPTH_ENV]).toBe("1");
+
+    const grandchild = composeSubagentChildEnv({
+      parentProcessEnv: { ...child, HARUYUKI_AGENT_ID: "agent-child" },
+      parentAgentId: "agent-child",
+      subagentType: "general-purpose",
+      launchProfile: "default",
+      inheritedPrimaryRoot: null,
+    });
+    expect(grandchild[SUBAGENT_DEPTH_ENV]).toBe("2");
+  });
+
+  test("a launch with no parent agent writes no depth at all", () => {
+    const env = composeSubagentChildEnv({
+      parentProcessEnv: {},
+      parentAgentId: undefined,
+      subagentType: "general-purpose",
+      launchProfile: "default",
+      inheritedPrimaryRoot: null,
+    });
+    expect(env[SUBAGENT_DEPTH_ENV]).toBeUndefined();
+  });
+
+  test("memory subagents advance the depth like any other nested child", () => {
+    for (const subagentType of ["memory", "reflection", "init"]) {
+      const env = composeSubagentChildEnv({
+        parentProcessEnv: { [SUBAGENT_DEPTH_ENV]: "1" },
+        parentAgentId: PARENT_ID,
+        subagentType,
+        launchProfile: "memory-subagent",
+        inheritedPrimaryRoot: PARENT_MEMORY_DIR,
+      });
+      expect(env[SUBAGENT_DEPTH_ENV]).toBe("2");
+    }
+  });
+
+  test("an unreadable inherited depth restarts the count at one", () => {
+    const env = composeSubagentChildEnv({
+      parentProcessEnv: { [SUBAGENT_DEPTH_ENV]: "not-a-depth" },
+      parentAgentId: PARENT_ID,
+      subagentType: "general-purpose",
+      launchProfile: "default",
+      inheritedPrimaryRoot: null,
+    });
+    expect(env[SUBAGENT_DEPTH_ENV]).toBe("1");
+  });
+
   test("carries the reserved generated name through child creation", () => {
     const reservedName = allocateSubagentName("Bob");
     const env = composeSubagentChildEnv({

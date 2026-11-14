@@ -7,6 +7,10 @@ import {
   type RunningSubagentProcess,
   spawnSubagentProcess,
 } from "@/agent/subagents/subagent-process";
+import {
+  type ExternalWorkerListeners,
+  notifyListener,
+} from "./external-tool-call";
 
 export interface ClaudeSessionTransport {
   process: Pick<ChildProcessWithoutNullStreams, "stdout" | "stderr" | "stdin">;
@@ -48,6 +52,8 @@ interface ClaudeSession {
   pendingControls: Map<string, PendingControl>;
   abortController: AbortController;
   removeUpstreamAbort: () => void;
+  listeners?: ExternalWorkerListeners;
+  seenToolCallIds: Set<string>;
 }
 
 export interface ClaudeTurnOptions {
@@ -60,6 +66,8 @@ export interface ClaudeTurnOptions {
   resumeSessionId?: string;
   sessionId?: string;
   onStarted?: (sessionId: string) => void;
+  /** Live progress hooks for this turn's stream. */
+  listeners?: ExternalWorkerListeners;
 }
 
 export interface ClaudeMessageReceipt {
@@ -306,6 +314,55 @@ function handleControlResponse(
   }
 }
 
+/** Emit the tool calls and text a stream-json `assistant` message carries. */
+function handleAssistant(
+  session: ClaudeSession,
+  value: Record<string, unknown>,
+): void {
+  const listeners = session.listeners;
+  if (!listeners) return;
+  const content = readRecord(value.message)?.content;
+  if (!Array.isArray(content)) return;
+  for (const entry of content) {
+    const block = readRecord(entry);
+    if (block?.type === "tool_use") {
+      if (typeof block.id !== "string" || typeof block.name !== "string") {
+        continue;
+      }
+      if (session.seenToolCallIds.has(block.id)) continue;
+      session.seenToolCallIds.add(block.id);
+      notifyListener(listeners.onToolCall, {
+        id: block.id,
+        name: block.name,
+        input: block.input,
+      });
+    } else if (block?.type === "text" && typeof block.text === "string") {
+      notifyListener(listeners.onText, block.text);
+    }
+  }
+}
+
+/** Emit the tool results a stream-json `user` message carries. */
+function handleToolResults(
+  session: ClaudeSession,
+  value: Record<string, unknown>,
+): void {
+  const listener = session.listeners?.onToolResult;
+  if (!listener) return;
+  const content = readRecord(value.message)?.content;
+  if (!Array.isArray(content)) return;
+  for (const entry of content) {
+    const block = readRecord(entry);
+    if (block?.type !== "tool_result" || typeof block.tool_use_id !== "string")
+      continue;
+    notifyListener(listener, {
+      toolCallId: block.tool_use_id,
+      isError: block.is_error === true,
+      output: block.content,
+    });
+  }
+}
+
 function settleResult(
   session: ClaudeSession,
   value: Record<string, unknown>,
@@ -398,6 +455,8 @@ async function launchSession(
     pendingControls: new Map(),
     abortController,
     removeUpstreamAbort,
+    listeners: options.listeners,
+    seenToolCallIds: new Set(),
   };
   sessions.set(sessionId, session);
   transport.process.stderr.setEncoding("utf8");
@@ -413,6 +472,10 @@ async function launchSession(
         handleControlResponse(session, value);
       } else if (value.type === "result") {
         handleResult(session, value);
+      } else if (value.type === "assistant") {
+        handleAssistant(session, value);
+      } else if (value.type === "user") {
+        handleToolResults(session, value);
       } else if (
         value.type === "stream_event" &&
         readRecord(value.event)?.type === "message_start"

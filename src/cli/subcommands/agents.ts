@@ -13,6 +13,7 @@ import {
 import { getBackend } from "@/backend";
 import { listSharedAgentsForCurrentUser } from "@/cli/helpers/shared-agent-listing";
 import { settingsManager } from "@/settings-manager";
+import { runCreateFromBody } from "./agents-body";
 
 function printUsage(): void {
   console.log(
@@ -36,6 +37,9 @@ Create Options:
   --personality <name>  Personality preset: ${PERSONALITY_ID_LIST}
   --description <text>  Agent description
   --tags <tag1,tag2>    Tags (comma-separated)
+  --body <file|->       Complete agent create body as JSON, read from a file or
+                        from stdin when the value is "-". Mutually exclusive
+                        with --name/--model/--personality/--description/--tags.
   --pinned              Pin the created agent globally
 
   Creates a memfs-enabled agent with persona.md pre-populated.
@@ -75,6 +79,7 @@ const AGENTS_OPTIONS = {
   model: { type: "string" },
   personality: { type: "string" },
   description: { type: "string" },
+  body: { type: "string" },
   pinned: { type: "boolean" },
 } as const;
 
@@ -120,6 +125,13 @@ export async function runAgentsSubcommand(argv: string[]): Promise<number> {
 async function runCreateAction(
   values: ReturnType<typeof parseAgentsArgs>["values"],
 ): Promise<number> {
+  // `--body` bypasses flag composition entirely, including personality presets
+  // and the default memfs formatting. Keep it on its own path so the flag-based
+  // flow below is unchanged.
+  if (typeof values.body === "string") {
+    return runCreateFromBody(values);
+  }
+
   await settingsManager.initialize();
 
   const personalityInput = values.personality as string | undefined;

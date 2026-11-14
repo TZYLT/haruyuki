@@ -16,6 +16,7 @@ function child(parent: string): RuntimeExecutionSettings {
   return {
     agent_role: "subagent",
     parent_agent_id: parent,
+    mcp_agent_id: parent,
     allowed_tools: [`Read(${parent}/**)`],
     disallowed_tools: [`Write(${parent}/private/**)`],
     disable_memory_guard: false,
@@ -71,6 +72,7 @@ describe("runtime execution settings", () => {
           ),
         ).toMatchObject({
           HARUYUKI_PARENT_AGENT_ID: "parent-a",
+          HARUYUKI_MCP_AGENT_ID: "parent-a",
           MEMORY_DIR: "/parent-a/memory",
           TRANSCRIPT_PATH: "/parent-a/transcript.jsonl",
         });
@@ -121,8 +123,49 @@ describe("runtime execution settings", () => {
     expect(env).toEqual({ HOME: "/home" });
   });
 
+  test("a previous turn's MCP scope cannot leak into the next one", () => {
+    const unscoped = getRuntimeExecutionEnv(
+      { HARUYUKI_MCP_AGENT_ID: "previous-turn", HOME: "/home" },
+      { allowed_tools: [], disallowed_tools: [], disable_memory_guard: false },
+    );
+    expect(unscoped.HARUYUKI_MCP_AGENT_ID).toBeUndefined();
+
+    const scoped = getRuntimeExecutionEnv(
+      { HARUYUKI_MCP_AGENT_ID: "previous-turn", HOME: "/home" },
+      {
+        allowed_tools: [],
+        disallowed_tools: [],
+        disable_memory_guard: false,
+        mcp_agent_id: "current-turn",
+      },
+    );
+    expect(scoped.HARUYUKI_MCP_AGENT_ID).toBe("current-turn");
+  });
+
+  test("the forwarded marker is execution-scoped, never inherited", () => {
+    const unscoped = getRuntimeExecutionEnv(
+      { HARUYUKI_AGENT_MESSAGE_HOP: "1", HOME: "/home" },
+      { allowed_tools: [], disallowed_tools: [], disable_memory_guard: false },
+    );
+    expect(unscoped.HARUYUKI_AGENT_MESSAGE_HOP).toBeUndefined();
+
+    const scoped = getRuntimeExecutionEnv(
+      { HARUYUKI_AGENT_MESSAGE_HOP: "1", HOME: "/home" },
+      {
+        allowed_tools: [],
+        disallowed_tools: [],
+        disable_memory_guard: false,
+        agent_message_hop: 2,
+      },
+    );
+    expect(scoped.HARUYUKI_AGENT_MESSAGE_HOP).toBe("2");
+  });
+
   test("invalid wire settings cannot reach runtime execution", () => {
     expect(isRuntimeExecutionSettings(child("parent"))).toBe(true);
+    expect(
+      isRuntimeExecutionSettings({ ...child("p"), agent_message_hop: 0 }),
+    ).toBe(true);
     for (const value of [
       null,
       {},
@@ -130,6 +173,9 @@ describe("runtime execution settings", () => {
       { ...child("p"), tools: [1] },
       { ...child("p"), allowed_tools: "Bash" },
       { ...child("p"), max_turns: Number.POSITIVE_INFINITY },
+      { ...child("p"), agent_message_hop: -1 },
+      { ...child("p"), agent_message_hop: 1.5 },
+      { ...child("p"), agent_message_hop: "1" },
     ]) {
       expect(isRuntimeExecutionSettings(value)).toBe(false);
     }

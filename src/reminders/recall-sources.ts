@@ -156,7 +156,12 @@ function transcriptSource(input: RecallSourceInput): RecallSourcePort {
             fingerprint: `transcript:${record.conversationKey}:${record.messageId}`,
             file: record.conversationKey,
             conversationKey: record.conversationKey,
+            // Both identities travel: the key names the directory, the id is what
+            // the turn-scoped dedupe compares against `currentConversationId`
+            // when a parent and a fork matched the same passage.
+            conversationId: record.conversationId,
             messageId: record.messageId,
+            role: record.role,
             timestamp: snippet.timestamp,
             text: snippet.text,
             score: record.score,
@@ -501,6 +506,10 @@ export function buildTranscriptVectorCandidate(input: {
     file: input.conversationKey,
     conversationKey: input.conversationKey,
     messageId: input.hit.parentId,
+    // Filled from the transcript row, not the index: the content dedupe keys on
+    // `(role, timestamp, text)` so a fork's clone of this message is recognised
+    // as the same passage even though its parent id differs.
+    role: message.role,
     timestamp: message.ts,
     text: transcriptVectorText({
       parentText: parent.text,

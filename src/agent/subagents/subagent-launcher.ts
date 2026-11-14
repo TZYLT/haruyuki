@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { type BackendMode, getLocalBackendStorageDir } from "@/backend";
 import { getLocalBackendMemoryFilesystemRoot } from "@/backend/local/paths";
 import { APP_BINARY_NAME } from "@/constants";
+import { getMcpScopeAgentId } from "@/mcp-scope";
 import {
   HARUYUKI_MOD_CAPABILITY_PROFILE_ENV,
   PROVIDERS_ONLY_MOD_CAPABILITY_PROFILE,
@@ -20,6 +21,10 @@ import {
   resolveEntryScriptPath,
   resolveHaruyukiInvocation,
 } from "@/tools/impl/shell-env";
+import {
+  resolveSubagentDepth,
+  SUBAGENT_DEPTH_ENV,
+} from "@/tools/subagent-tool-policy";
 import { APP_DIR_NAME, APP_SUBDIRS } from "@/utils/app-paths";
 import {
   DREAM_RUN_ID_ENV,
@@ -227,6 +232,17 @@ function resolveMemorySubagentScratchpad(
  *   - HARUYUKI_PARENT_AGENT_ID identifies the immediate parent. Subagents never
  *     inherit a broad cross-agent memory-guard opt-out from the parent.
  *
+ *   - HARUYUKI_MCP_AGENT_ID is the MCP *resource* scope, not the worker's
+ *     identity: a subagent is a new agent with no MCP servers of its own, so it
+ *     reads its parent's effective scope — the root agent's placement, which an
+ *     intermediate child passes down unchanged. Memory-mode children (the
+ *     memory-subagent launch profile) keep their own scope — they are confined
+ *     to the parent's memory tree and must not gain its MCP credential surface.
+ *
+ *   - HARUYUKI_SUBAGENT_DEPTH is this child's nesting depth, its parent's plus
+ *     one. It is what lets the child's own spawn be refused at the limit; see
+ *     `@/tools/subagent-tool-policy`.
+ *
  *   - MEMORY_DIR / LETTA_MEMORY_DIR are only overridden when the subagent
  *     declares the memory-subagent launch profile. Those subagents operate on
  *     the parent's memory as their working filesystem (reflection, memory,
@@ -269,6 +285,17 @@ export function composeSubagentChildEnv(
     [PARENT_CONVERSATION_ENV]: options.parentConversationId,
     ...(transcriptPath && { TRANSCRIPT_PATH: transcriptPath }),
   };
+
+  // Nesting depth travels with the child, because the spawn-time tool gating in
+  // `@/tools/subagent-tool-policy` runs in the *child* process. Depth is not an
+  // identity: memory-subagent workers are nested children too and get the same
+  // increment. A launch with no parent agent has nothing to count from, so it
+  // writes no depth at all rather than resetting one.
+  if (parentAgentId) {
+    childEnv[SUBAGENT_DEPTH_ENV] = String(
+      resolveSubagentDepth(parentProcessEnv) + 1,
+    );
+  }
 
   // A nested launch must never reuse its parent's assigned creation name.
   delete childEnv[SUBAGENT_NAME_ENV];
@@ -321,6 +348,27 @@ export function composeSubagentChildEnv(
       delete childEnv.MEMORY_DIR;
       delete childEnv.LETTA_MEMORY_DIR;
     }
+  }
+
+  // MCP scope is inherited, worker identity is not. Only a real subagent child
+  // (never the spawning process itself) may read the parent's MCP placement,
+  // and memory-mode children are excluded from that trust boundary: they run
+  // confined against the parent's memory tree, so the parent's MCP servers and
+  // the credentials behind them stay out of reach.
+  //
+  // The scope is the parent's *effective* scope, not its raw agent id: an
+  // intermediate child has no MCP servers of its own, so a grandchild must keep
+  // reading the root's placement.
+  delete childEnv.HARUYUKI_MCP_AGENT_ID;
+  if (
+    childEnv.HARUYUKI_CODE_AGENT_ROLE === "subagent" &&
+    parentAgentId &&
+    launchProfile !== "memory-subagent"
+  ) {
+    childEnv.HARUYUKI_MCP_AGENT_ID = getMcpScopeAgentId(
+      parentAgentId,
+      parentProcessEnv,
+    );
   }
 
   return childEnv;

@@ -2,6 +2,11 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import type { SubagentResult } from "@/agent/subagents";
+import {
+  type ExternalToolCall,
+  type ExternalWorkerListeners,
+  notifyListener,
+} from "./external-tool-call";
 
 declare const HARUYUKI_VERSION: string | undefined;
 
@@ -31,6 +36,8 @@ interface TurnWaiter {
   startedAt: number;
   model?: string;
   latestAgentMessage?: string;
+  listeners?: ExternalWorkerListeners;
+  seenToolCallIds: Set<string>;
 }
 
 interface CodexSession {
@@ -56,6 +63,8 @@ export interface CodexTurnOptions {
   signal?: AbortSignal;
   resumeThreadId?: string;
   onStarted?: (threadId: string, turnId: string) => void;
+  /** Live progress hooks for this turn's stream. */
+  listeners?: ExternalWorkerListeners;
 }
 
 export interface CodexTurnHandle {
@@ -261,16 +270,93 @@ function failSession(session: CodexSession, error: Error): void {
   });
 }
 
-function recordCompletedItem(
+/** Map one tool-like app-server ThreadItem to a display tool call. */
+export function describeCodexToolItem(
+  item: Record<string, unknown> | undefined,
+): ExternalToolCall | undefined {
+  const id = readString(item, "id");
+  if (!item || !id) return undefined;
+  const call = (name: string, input: unknown): ExternalToolCall => ({
+    id,
+    name,
+    input,
+  });
+  switch (item.type) {
+    case "commandExecution":
+      return call("Bash", { command: item.command });
+    case "fileChange": {
+      const changes = Array.isArray(item.changes) ? item.changes : [];
+      return call("Edit", {
+        files: changes.map((change) => readString(change, "path")),
+      });
+    }
+    case "mcpToolCall":
+      return call(
+        `${readString(item, "server") ?? "mcp"}/${readString(item, "tool") ?? "tool"}`,
+        item.arguments,
+      );
+    case "dynamicToolCall":
+      return call(readString(item, "tool") ?? "tool", item.arguments);
+    case "webSearch": {
+      // The query is often filled in only when the search completes.
+      const query = readString(item, "query");
+      return query ? call("WebSearch", { query }) : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+function codexToolOutput(item: Record<string, unknown>): unknown {
+  return item.aggregatedOutput ?? item.result ?? item.error ?? item.output;
+}
+
+function codexToolFailed(item: Record<string, unknown>): boolean {
+  if (item.error !== undefined || item.status === "failed") return true;
+  return typeof item.exitCode === "number" && item.exitCode !== 0;
+}
+
+function recordToolItem(
+  waiter: TurnWaiter,
+  item: Record<string, unknown>,
+  completed: boolean,
+): void {
+  const listeners = waiter.listeners;
+  if (!listeners) return;
+  const call = describeCodexToolItem(item);
+  if (!call) return;
+  if (!waiter.seenToolCallIds.has(call.id)) {
+    waiter.seenToolCallIds.add(call.id);
+    notifyListener(listeners.onToolCall, call);
+  }
+  if (!completed) return;
+  notifyListener(listeners.onToolResult, {
+    toolCallId: call.id,
+    isError: codexToolFailed(item),
+    output: codexToolOutput(item),
+  });
+}
+
+function recordItem(
   session: CodexSession,
   params: Record<string, unknown>,
+  completed: boolean,
 ): boolean {
   const turnId = readString(params, "turnId");
   if (turnId !== session.activeTurnId || !session.activeWaiter) return false;
   const item = asRecord(params.item);
-  if (item?.type === "agentMessage" && typeof item.text === "string") {
-    session.activeWaiter.latestAgentMessage = item.text;
+  if (!item) return true;
+  const waiter = session.activeWaiter;
+  if (
+    completed &&
+    item.type === "agentMessage" &&
+    typeof item.text === "string"
+  ) {
+    waiter.latestAgentMessage = item.text;
+    notifyListener(waiter.listeners?.onText, item.text);
+    return true;
   }
+  recordToolItem(waiter, item, completed);
   return true;
 }
 
@@ -308,8 +394,11 @@ function handleNotification(
   message: JsonRpcMessage,
 ): boolean {
   if (!message.params) return true;
+  if (message.method === "item/started") {
+    return recordItem(session, message.params, false);
+  }
   if (message.method === "item/completed") {
-    return recordCompletedItem(session, message.params);
+    return recordItem(session, message.params, true);
   }
   if (message.method === "turn/completed") {
     return settleTurn(session, message.params);
@@ -434,6 +523,7 @@ async function startTurnUnlocked(
   session: CodexSession,
   prompt: string,
   signal?: AbortSignal,
+  listeners?: ExternalWorkerListeners,
 ): Promise<CodexTurnHandle> {
   if (session.activeTurnId) {
     throw new Error("Codex thread already has an active turn");
@@ -461,6 +551,8 @@ async function startTurnUnlocked(
       resolve,
       startedAt: Date.now(),
       model: session.model,
+      listeners,
+      seenToolCallIds: new Set(),
     };
   });
   replayPendingNotifications(session);
@@ -479,9 +571,10 @@ function startTurn(
   session: CodexSession,
   prompt: string,
   signal?: AbortSignal,
+  listeners?: ExternalWorkerListeners,
 ): Promise<CodexTurnHandle> {
   return withSessionLock(session, () =>
-    startTurnUnlocked(session, prompt, signal),
+    startTurnUnlocked(session, prompt, signal, listeners),
   );
 }
 
@@ -491,7 +584,12 @@ export async function startCodexTurn(
 ): Promise<CodexTurnHandle> {
   const session = await createSession(options, deps);
   try {
-    const handle = await startTurn(session, options.prompt, options.signal);
+    const handle = await startTurn(
+      session,
+      options.prompt,
+      options.signal,
+      options.listeners,
+    );
     options.onStarted?.(handle.threadId, handle.turnId);
     return handle;
   } catch (error) {
@@ -546,7 +644,12 @@ export async function sendCodexMessage(
         }
       }
       options.signal?.throwIfAborted();
-      const handle = await startTurnUnlocked(session, options.prompt);
+      const handle = await startTurnUnlocked(
+        session,
+        options.prompt,
+        undefined,
+        options.listeners,
+      );
       if (options.signal?.aborted) {
         await session.client.request("turn/interrupt", {
           threadId: handle.threadId,

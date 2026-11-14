@@ -17,6 +17,10 @@ import {
   formatTaskNotification,
   resolveNotificationScope,
 } from "@/utils/task-notifications.js";
+import {
+  resolveVariableAgentId,
+  resolveVariableEnvFromCommand,
+} from "@/utils/variables-substitution";
 import { noteExpectedWorktreeForLauncher } from "@/websocket/listener/worktree-ownership";
 import {
   appendBackgroundProcessOutput,
@@ -57,14 +61,14 @@ const DEFAULT_FOREGROUND_YIELD_MS = 10_000;
 
 function rebuildCachedLauncher(
   command: string,
-  secretEnv?: Record<string, string>,
+  injectedEnv?: Record<string, string>,
 ): string[] | null {
   if (!cachedWorkingLauncher) return null;
   const cachedExecutable = cachedWorkingLauncher[0]?.toLowerCase();
   if (!cachedExecutable) return null;
 
   const launchers = buildShellLaunchers(command, {
-    powershellEnvAliases: secretEnv ? Object.keys(secretEnv) : undefined,
+    powershellEnvAliases: injectedEnv ? Object.keys(injectedEnv) : undefined,
   });
   return (
     launchers.find(
@@ -78,17 +82,21 @@ function rebuildCachedLauncher(
  * Uses cached launcher if available, otherwise returns first launcher from buildShellLaunchers.
  * For background processes, we can't easily do async fallback, so we rely on cached launcher
  * from previous foreground commands or the default launcher order.
+ *
+ * `injectedEnv` is the invocation's injected environment table (agent variables
+ * then secrets); its names become PowerShell aliases so `$NAME` resolves there
+ * too. It is not merged here — the caller already merged it into `env`.
  */
 export function getBackgroundLauncher(
   command: string,
   env: NodeJS.ProcessEnv,
-  secretEnv?: Record<string, string>,
+  injectedEnv?: Record<string, string>,
 ): string[] {
-  const cachedLauncher = rebuildCachedLauncher(command, secretEnv);
+  const cachedLauncher = rebuildCachedLauncher(command, injectedEnv);
   if (cachedLauncher) return cachedLauncher;
 
   const launchers = buildShellLaunchers(command, {
-    powershellEnvAliases: secretEnv ? Object.keys(secretEnv) : undefined,
+    powershellEnvAliases: injectedEnv ? Object.keys(injectedEnv) : undefined,
   });
   return selectAvailableShellLauncher(launchers, env) || [];
 }
@@ -116,6 +124,9 @@ export async function spawnCommand(
       ? { ...options.env, ...options.secretEnv }
       : options.env,
   });
+  // CLI `!` / custom-command executions pass their own env and get no agent
+  // variables: only the model-facing shell tools resolve `$NAME` against the
+  // agent's variable file.
   const env = options.secretEnv
     ? { ...options.env, ...options.secretEnv }
     : options.env;
@@ -338,10 +349,19 @@ export async function bash(args: BashArgs): Promise<BashResult> {
     foregroundYieldMs = DEFAULT_FOREGROUND_YIELD_MS,
   } = args;
   const userCwd = getCurrentWorkingDirectory();
-  assertSafeWindowsCommand(command, {
-    cwd: userCwd,
-    env: secretEnv ? { ...getShellEnv(), ...secretEnv } : getShellEnv(),
-  });
+  const baseShellEnv = getShellEnv();
+  // Variables first, then secrets: a name present in both tables must resolve to
+  // the secret value, which is the one the output scrubber redacts. Neither table
+  // is added to the redaction set — only `secretEnv` is.
+  const injectedEnv: Record<string, string> = {
+    ...resolveVariableEnvFromCommand(
+      command,
+      resolveVariableAgentId(parentScope?.agentId, baseShellEnv),
+    ),
+    ...secretEnv,
+  };
+  const shellEnv = { ...baseShellEnv, ...injectedEnv };
+  assertSafeWindowsCommand(command, { cwd: userCwd, env: shellEnv });
   const redactions = captureSecretRedactions(
     secretEnv ?? {},
     parentScope?.agentId,
@@ -415,11 +435,10 @@ export async function bash(args: BashArgs): Promise<BashResult> {
     };
   }
 
-  const bgEnv = secretEnv ? { ...getShellEnv(), ...secretEnv } : getShellEnv();
-  const bgCommand = withStrictShellPrelude(command, bgEnv);
+  const bgCommand = withStrictShellPrelude(command, shellEnv);
   const bashId = getNextBashId();
   const outputFile = createBackgroundOutputFile(bashId);
-  const launcher = getBackgroundLauncher(bgCommand, bgEnv, secretEnv);
+  const launcher = getBackgroundLauncher(bgCommand, shellEnv, injectedEnv);
   const [executable] = launcher;
   if (!executable) {
     return {
@@ -430,7 +449,7 @@ export async function bash(args: BashArgs): Promise<BashResult> {
   // Note the unwrapped launcher first; the sandbox wrapper (below) hides the
   // inner shell from launcher inspection.
   noteExpectedWorktreeForLauncher(launcher, userCwd);
-  const sandboxed = applyShellSandbox(launcher, userCwd, bgEnv);
+  const sandboxed = applyShellSandbox(launcher, userCwd, shellEnv);
   let bgProcess: BackgroundProcess;
   let outputWriteFailed = false;
   const foregroundOutput = { stdout: "", stderr: "" };

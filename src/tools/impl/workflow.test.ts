@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { getBackend } from "@/backend";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { clearCapturedToolExecutionContexts } from "@/tools/manager";
+import WorkflowSchema from "@/tools/schemas/Workflow.json";
 import { prepareToolExecutionContextForResolvedTarget } from "@/tools/toolset";
 import { TOOLSET_CATALOG } from "@/tools/toolset-catalog";
 import {
@@ -66,6 +67,39 @@ phase('Find')
 log('starting')
 const results = await parallel([() => agent('a'), () => agent('b')])
 return { count: results.filter(Boolean).length }`;
+
+describe("Workflow schema", () => {
+  const schema = WorkflowSchema as {
+    additionalProperties?: boolean;
+    properties?: Record<
+      string,
+      {
+        type?: string;
+        items?: { type?: string };
+        exclusiveMinimum?: number;
+        description?: string;
+      }
+    >;
+  };
+
+  test("declares maxCostUsd as a positive USD cap", () => {
+    expect(schema.properties?.maxCostUsd).toMatchObject({
+      type: "number",
+      exclusiveMinimum: 0,
+    });
+    // The model must know the cap degrades rather than hard-stops when the
+    // run's spend could not be priced.
+    expect(schema.properties?.maxCostUsd?.description).toContain("unpriced");
+  });
+
+  test("declares tools as a string allowlist", () => {
+    expect(schema.properties?.tools).toMatchObject({
+      type: "array",
+      items: { type: "string" },
+    });
+    expect(schema.properties?.tools?.description).toContain("approval");
+  });
+});
 
 describe("Workflow tool toolsets", () => {
   test("is exposed wherever Monitor is", () => {
@@ -320,6 +354,60 @@ describe("Workflow tool (background launch)", () => {
     expect(backgroundProcesses.size).toBe(0);
   });
 
+  test("rejects an invalid budget or tool allowlist before launching anything", async () => {
+    let factories = 0;
+    __setWorkflowSpawnerFactoryForTests(async () => {
+      factories++;
+      return { spawner: gatedSpawner(), cleanup: async () => {} };
+    });
+    for (const maxCostUsd of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const result = await workflow({ script: SCRIPT, maxCostUsd });
+      expect(result.status).toBe("error");
+      expect(result.toolReturn).toBe(
+        "maxCostUsd must be a positive number of USD.",
+      );
+    }
+    const notAnArray = await workflow({
+      script: SCRIPT,
+      // @ts-expect-error — the schema rejects this before it reaches the engine.
+      tools: "Read",
+    });
+    expect(notAnArray.status).toBe("error");
+    expect(notAnArray.toolReturn).toBe(
+      "tools must be an array of non-empty built-in tool names.",
+    );
+    for (const tools of [[""], ["Read", " "]]) {
+      expect((await workflow({ script: SCRIPT, tools })).status).toBe("error");
+    }
+
+    // A tool allowlist without the invoking turn's snapshot has no scope to
+    // filter, so it must fail here rather than at the first call in a script.
+    const unwired = await workflow({ script: SCRIPT, tools: ["Read"] });
+    expect(unwired.status).toBe("error");
+    expect(unwired.toolReturn).toContain(
+      "needs the invoking turn's tool snapshot",
+    );
+
+    const unknown = await workflow({
+      script: SCRIPT,
+      tools: ["Read", "Nope"],
+      scriptToolScope: {
+        listTools: () => [{ name: "Read", description: "Read a file" }],
+        callTool: async () => ({
+          content: [{ type: "text", text: "ok" }],
+        }),
+      },
+    });
+    expect(unknown.status).toBe("error");
+    expect(unknown.toolReturn).toContain(
+      "Unknown tool(s) for this workflow: Nope",
+    );
+    expect(unknown.toolReturn).toContain("Available to this turn: Read.");
+
+    expect(factories).toBe(0);
+    expect(backgroundProcesses.size).toBe(0);
+  });
+
   test("times out a stuck startup at the tool boundary without creating a run", async () => {
     __setWorkflowStartupTimeoutForTests(40);
     __setWorkflowSpawnerFactoryForTests(async (_args, setStage) => {
@@ -561,6 +649,59 @@ describe("Workflow tool (background launch)", () => {
       agentsDone: 2,
       totalTokens: 2_400,
     });
+  });
+
+  test("the completion receipt carries the run's cost and unpriced flag", async () => {
+    installSpawner(async (request) => ({
+      value: `echo:${request.prompt}`,
+      failed: false,
+      totalTokens: 10,
+      totalCostUsd: 0.12,
+    }));
+    const priced = await workflow({
+      script: `export const meta = { name: 'cost', description: 'cost receipt' }
+return await agent('one')`,
+    });
+    expect(priced.status).toBe("success");
+    await waitFor(() => queuedMessages.length === 1);
+    const pricedReceipt = queuedMessages[0]?.text ?? "";
+    expect(pricedReceipt).toContain('"total_cost_usd": 0.12');
+    expect(pricedReceipt).toContain('"unpriced": false');
+
+    installSpawner(async (request) => ({
+      value: `echo:${request.prompt}`,
+      failed: false,
+      totalTokens: 10,
+      totalCostUsd: 0.05,
+      unpriced: true,
+    }));
+    const unpriced = await workflow({
+      script: `export const meta = { name: 'cost-unpriced', description: 'unpriced receipt' }
+return await agent('one')`,
+    });
+    expect(unpriced.status).toBe("success");
+    await waitFor(() => queuedMessages.length === 2);
+    // The receipt must never let a lower bound read as the whole bill.
+    expect(queuedMessages[1]?.text ?? "").toContain('"unpriced": true');
+    expect(queuedMessages[1]?.text ?? "").toContain('"total_cost_usd": 0.05');
+  });
+
+  test("a budget stop fails the run with the budget message", async () => {
+    installSpawner(async (request) => ({
+      value: `echo:${request.prompt}`,
+      failed: false,
+      totalTokens: 100,
+      totalCostUsd: 1,
+    }));
+    const launched = await workflow({ script: SCRIPT, maxCostUsd: 0.5 });
+    expect(launched.status).toBe("success");
+    await waitFor(() => queuedMessages.length === 1);
+    await waitFor(() => cleanupCalls === 1);
+    const notification = queuedMessages[0]?.text ?? "";
+    expect(notification).toContain("<status>failed</status>");
+    // Chosen shape: a budget overrun throws, and the failure notification
+    // carries the engine's stable message.
+    expect(notification).toContain("Workflow budget exceeded: $1.00 of $0.50");
   });
 
   test("TaskStop aborts the run without waking the agent", async () => {

@@ -27,19 +27,20 @@
  * `appendFile` writes so two writers do not interleave partial lines; the
  * rewrite paths (claim / consume / remove / clear) go through temp + rename.
  *
+ * Those mechanics live in `agent/notes-store.ts` since D-06a: this module keeps
+ * the dream domain (authors, outcomes, the seed/report contract) and only calls
+ * the shared storage layer. The queue's path, caps and error text are unchanged.
+ *
  * Layer: `agent/` — it owns the dream domain and imports only `utils/`.
  */
 
 import { randomBytes } from "node:crypto";
 import {
-  appendFile,
-  mkdir,
-  readFile,
-  rename,
-  writeFile,
-} from "node:fs/promises";
-import { dirname } from "node:path";
-import { appHomePath } from "@/utils/app-paths";
+  appendNoteLine,
+  notesPath,
+  readNoteLines,
+  rewriteNoteLines,
+} from "@/agent/notes-store";
 import { debugWarn } from "@/utils/debug";
 
 /** Longest accepted note text, measured after trimming; longer is refused. */
@@ -124,22 +125,9 @@ export type DreamNoteOutcomeMap =
   | Readonly<Record<string, DreamNoteOutcome>>
   | ReadonlyMap<string, DreamNoteOutcome>;
 
-/**
- * One file-system-safe path segment for the agent id.
- *
- * Agent ids are usually opaque strings, but nothing promises that, and a slash
- * or a colon in one would either create directories or fail on Windows. The
- * `.jsonl` suffix is always appended, so even a `..` id cannot escape the
- * notes directory.
- */
-function agentFileSegment(agentId: string): string {
-  const safe = agentId.replace(/[^A-Za-z0-9._-]/g, "_");
-  return safe.length > 0 ? safe : "unknown-agent";
-}
-
 /** `<harness home>/dream/notes/<agent>.jsonl` — resolved per call. */
 export function getDreamNotesPath(agentId: string): string {
-  return appHomePath(["dream", "notes", `${agentFileSegment(agentId)}.jsonl`]);
+  return notesPath("dream", agentId);
 }
 
 /** A fresh note id in the queue's `note-<8hex>` shape. */
@@ -167,18 +155,13 @@ function optionalString(value: unknown): string | undefined {
 }
 
 /**
- * Parse one line. `null` means "corrupt, skip it" — the queue must not lose its
- * other entries because one line was written by an older build or truncated.
+ * Accept one parsed JSON value as a note. `null` means "corrupt, skip it" — the
+ * queue must not lose its other entries because one line was written by an older
+ * build or truncated.
  */
-function parseNoteLine(line: string): DreamNote | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(line);
-  } catch {
-    return null;
-  }
-  if (typeof parsed !== "object" || parsed === null) return null;
-  const record = parsed as Record<string, unknown>;
+function parseNoteValue(value: unknown): DreamNote | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Record<string, unknown>;
   if (record.version !== 1) return null;
   const id = optionalString(record.id);
   if (id === undefined) return null;
@@ -219,69 +202,16 @@ function parseNoteLine(line: string): DreamNote | null {
  * as empty: a note queue that cannot be read must not take a slash command or a
  * dream run down with it.
  */
-async function readNoteLines(path: string): Promise<{
-  notes: DreamNote[];
-  damaged: number;
-  existed: boolean;
-}> {
-  let body: string;
-  try {
-    body = await readFile(path, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      debugWarn("dream-notes", `could not read ${path}: ${String(error)}`);
-    }
-    return { notes: [], damaged: 0, existed: false };
-  }
-  const notes: DreamNote[] = [];
-  let damaged = 0;
-  for (const line of body.split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0) continue;
-    const note = parseNoteLine(trimmed);
-    if (note === null) {
-      damaged += 1;
-      continue;
-    }
-    notes.push(note);
-  }
-  if (damaged > 0) {
-    debugWarn("dream-notes", `skipped ${damaged} corrupt line(s) in ${path}`);
-  }
-  return { notes, damaged, existed: true };
-}
-
-function serializeNotes(notes: readonly DreamNote[]): string {
-  if (notes.length === 0) return "";
-  return `${notes.map((note) => JSON.stringify(note)).join("\n")}\n`;
-}
-
-/**
- * Replace the whole file with `notes`, through a temp file + rename.
- *
- * Windows refuses a rename over an existing file in some states, so the direct
- * write is the documented fallback (the usage ledger does the same). The
- * fallback is still better than in-place truncation: a crash leaves either the
- * old file or a complete one.
- */
-async function writeNoteLines(
+async function readNotes(
   path: string,
-  notes: readonly DreamNote[],
-): Promise<void> {
-  const body = serializeNotes(notes);
-  await mkdir(dirname(path), { recursive: true });
-  const tempPath = `${path}.tmp`;
-  await writeFile(tempPath, body, "utf8");
-  try {
-    await rename(tempPath, path);
-  } catch {
-    await writeFile(path, body, "utf8");
-  }
+): Promise<{ notes: DreamNote[]; existed: boolean }> {
+  const { records, existed } = await readNoteLines(path, parseNoteValue);
+  return { notes: records, existed };
 }
 
 /** The agent's notes, oldest first. Corrupt lines and read failures are skipped. */
 export async function listNotes(agentId: string): Promise<DreamNote[]> {
-  const { notes } = await readNoteLines(getDreamNotesPath(agentId));
+  const { notes } = await readNotes(getDreamNotesPath(agentId));
   return notes;
 }
 
@@ -313,7 +243,7 @@ export async function appendNote(
   }
 
   const path = getDreamNotesPath(agentId);
-  const { notes } = await readNoteLines(path);
+  const { notes } = await readNotes(path);
   if (notes.length >= DREAM_NOTE_MAX_QUEUE) {
     return {
       ok: false,
@@ -333,8 +263,7 @@ export async function appendNote(
   };
 
   try {
-    await mkdir(dirname(path), { recursive: true });
-    await appendFile(path, `${JSON.stringify(note)}\n`, "utf8");
+    await appendNoteLine(path, note);
   } catch (error) {
     debugWarn("dream-notes", `could not append to ${path}: ${String(error)}`);
     return {
@@ -353,11 +282,11 @@ export async function removeNote(
   id: string,
 ): Promise<boolean> {
   const path = getDreamNotesPath(agentId);
-  const { notes } = await readNoteLines(path);
+  const { notes } = await readNotes(path);
   const remaining = notes.filter((note) => note.id !== id);
   if (remaining.length === notes.length) return false;
   try {
-    await writeNoteLines(path, remaining);
+    await rewriteNoteLines(path, remaining);
     return true;
   } catch (error) {
     debugWarn("dream-notes", `could not rewrite ${path}: ${String(error)}`);
@@ -373,10 +302,10 @@ export async function removeNote(
  */
 export async function clearNotes(agentId: string): Promise<number> {
   const path = getDreamNotesPath(agentId);
-  const { notes, existed } = await readNoteLines(path);
+  const { notes, existed } = await readNotes(path);
   if (!existed) return 0;
   try {
-    await writeNoteLines(path, []);
+    await rewriteNoteLines(path, []);
   } catch (error) {
     debugWarn("dream-notes", `could not clear ${path}: ${String(error)}`);
     return 0;
@@ -398,7 +327,7 @@ export async function claimNotes(
   now: number = Date.now(),
 ): Promise<DreamNote[]> {
   const path = getDreamNotesPath(agentId);
-  const { notes } = await readNoteLines(path);
+  const { notes } = await readNotes(path);
   if (notes.length === 0) return [];
   const claimed = notes.map((note) => ({
     ...note,
@@ -406,7 +335,7 @@ export async function claimNotes(
     claimedAt: now,
   }));
   try {
-    await writeNoteLines(path, claimed);
+    await rewriteNoteLines(path, claimed);
   } catch (error) {
     debugWarn("dream-notes", `could not claim ${path}: ${String(error)}`);
   }
@@ -442,7 +371,7 @@ export async function consumeNotes(
   outcomes: DreamNoteOutcomeMap,
 ): Promise<ConsumeDreamNotesResult> {
   const path = getDreamNotesPath(agentId);
-  const { notes } = await readNoteLines(path);
+  const { notes } = await readNotes(path);
   const consumed: string[] = [];
   const kept: string[] = [];
   if (notes.length === 0) return { consumed, kept };
@@ -474,7 +403,7 @@ export async function consumeNotes(
 
   if (consumed.length > 0 || kept.length > 0) {
     try {
-      await writeNoteLines(path, remaining);
+      await rewriteNoteLines(path, remaining);
     } catch (error) {
       debugWarn("dream-notes", `could not rewrite ${path}: ${String(error)}`);
     }

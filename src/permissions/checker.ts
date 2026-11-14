@@ -38,6 +38,7 @@ import {
 } from "./matcher";
 import { isOwnMemoryWrite } from "./memory-write-allowance";
 import { permissionMode } from "./mode";
+import { QUEUE_WRITE_TOOL_REASONS } from "./queue-write-auto-allow";
 import { isMemoryDirCommand, isReadOnlyShellCommand } from "./read-only-shell";
 import { checkMemoryWriteBlock } from "./reflection-write-guard";
 import { sessionPermissions } from "./session";
@@ -531,18 +532,16 @@ function checkPermissionForEngine(
     };
   }
 
-  // `DreamNote` only appends a line to the agent's own note queue under the
-  // harness home, so an ordinary session may leave a note without a prompt
-  // (F-06 §2.4, same class as `Skill` below). Rules and guards above win.
-  if (permissionToolName === "DreamNote" && !isStrictMode) {
-    traceEvent(trace, "dream-note-auto-allow", "DreamNote queue write");
-    return {
-      result: {
-        decision: "allow",
-        reason: "DreamNote only writes the agent's dream-note queue",
-      },
-      trace,
-    };
+  // A queue-write tool only appends a bounded note under the harness home; it
+  // cannot run a tool or start the recipient's turn, so an unanswerable "ask"
+  // in a dream run or subagent should not block it (F-06 §2.4, D-06a/U-22).
+  // Rules and guards above win, and strict mode skips this entire class.
+  const queueWriteReason = isStrictMode
+    ? undefined
+    : QUEUE_WRITE_TOOL_REASONS[permissionToolName];
+  if (queueWriteReason) {
+    traceEvent(trace, "queue-write-auto-allow", queueWriteReason);
+    return { result: { decision: "allow", reason: queueWriteReason }, trace };
   }
 
   if (toolName === "Skill" && !isStrictMode) {

@@ -6,6 +6,8 @@ If a command is still running when this tool yields, you will receive a notifica
 
 Provide the required `description` field as a clear, concise user-facing status label for what the command does. It may be shown directly in chat with no prefix, so make it grammatical by itself and avoid tense-dependent wording. Use an imperative or purpose phrase like `Find debug log entries` or `Search recent logs for errors`. Describe the command's purpose, not its shell syntax. Keep it brief for simple commands; add only enough context to clarify commands that are hard to parse at a glance.
 
+`$NAME` variables declared for the current agent are injected into the child process environment; names that are not declared are not injected. When a name is also declared as a secret, the secret wins and its value is redacted in the output.
+
 # Committing changes with git
 
 Only create commits when requested by the user. If unclear, ask first. When the user asks you to create a new git commit, follow these steps carefully:
@@ -43,7 +45,8 @@ Important notes:
 - If there are no changes to commit (i.e., no untracked files and no modifications), do not create an empty commit
 - In order to ensure good formatting, ALWAYS pass the commit message as a single-quoted string with embedded newlines, a la this example:
 <example>
-git commit -m 'Commit message here.'
+git commit -m 'Commit message here.
+{{COMMIT_TRAILER}}'
 </example>
 
 Use single quotes (not double quotes) and do NOT wrap the message in `$(...)` or backticks — single-quoting preserves the message verbatim (including `$VAR`, backticks, and other special characters) without needing escapes.

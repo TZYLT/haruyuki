@@ -4,10 +4,16 @@ import {
   subscribeToStreamEvents as subscribeToSubagentStreamEvents,
 } from "@/agent/subagent-state";
 import { stopScheduler as stopCronScheduler } from "@/cron/scheduler";
+import type { TaskNotificationQueueItem } from "@/queue/queue-runtime";
 import { subscribeToBackgroundProcessState } from "@/tools/impl/process_manager";
+import {
+  type AgentMessageDelivery,
+  setAgentMessageDeliverer,
+} from "@/utils/agent-message-delivery";
 import { setMessageQueueAdder } from "@/utils/message-queue-bridge";
 import { TO_SUBSCRIBERS } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import { isHiddenConversation } from "./hidden-conversation-guard";
 import {
   emitDeviceStatusIfOpen,
   emitProtocolV2Message,
@@ -15,7 +21,11 @@ import {
   emitSubagentStateIfOpen,
 } from "./protocol-outbound";
 import { scheduleQueuePump } from "./queue";
-import { clearRuntimeTimers, getActiveRuntime } from "./runtime";
+import {
+  clearRuntimeTimers,
+  getActiveRuntime,
+  getConversationRuntime,
+} from "./runtime";
 import type { ListenerTransport } from "./transport";
 import { isListenerTransportOpen } from "./transport";
 import type {
@@ -127,6 +137,45 @@ export function installProcessEventRouting(params: {
     >);
     scheduleQueuePump(targetRuntime, processTransport, opts, processQueuedTurn);
   });
+
+  // Channel A for `SendAgentMessage` (U-22): a target that already has a
+  // conversation runtime in *this* listener gets its message queued for a turn.
+  // No runtime means `unavailable` — a message must never bring a runtime (and
+  // therefore a conversation) into existence, and a hidden conversation is
+  // refused even if one exists. The notes queue (channel C) is the fallback.
+  setAgentMessageDeliverer(async (message) => {
+    if (
+      message.conversationId !== undefined &&
+      (await isHiddenConversation(message.conversationId))
+    ) {
+      return "unavailable";
+    }
+    const targetRuntime = getConversationRuntime(
+      runtime,
+      message.agentId,
+      message.conversationId,
+    );
+    if (!targetRuntime?.queueRuntime) return "unavailable";
+    const queuedMessage: Omit<TaskNotificationQueueItem, "id" | "enqueuedAt"> =
+      {
+        kind: "task_notification",
+        source: "task_notification",
+        text: formatAgentMessageTurn(message),
+        agentId: message.agentId,
+        conversationId: targetRuntime.conversationId,
+      };
+    targetRuntime.queueRuntime.enqueue(queuedMessage);
+    scheduleQueuePump(targetRuntime, processTransport, opts, processQueuedTurn);
+    return "delivered";
+  });
+}
+
+/**
+ * The queued turn's text. Raw body alone would read as a user message, so the
+ * sender is named and the target is told how to answer.
+ */
+function formatAgentMessageTurn(message: AgentMessageDelivery): string {
+  return `Message from agent ${message.fromAgentId} (another agent, not the user). Reply with SendAgentMessage if the sender needs an answer.\n\n${message.text}`;
 }
 
 export function clearProcessServices(runtime: ListenerRuntime): void {
@@ -137,6 +186,7 @@ export function clearProcessServices(runtime: ListenerRuntime): void {
   runtime._unsubscribeBackgroundProcessState?.();
   runtime._unsubscribeBackgroundProcessState = undefined;
   setMessageQueueAdder(null);
+  setAgentMessageDeliverer(null);
   stopCronScheduler();
   clearRuntimeTimers(runtime);
   runtime.processServicesStarted = false;
