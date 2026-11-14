@@ -14,6 +14,30 @@
 
 ### 新增
 
+- **上游 M3 能力同步（2026-11-14）**
+  - **子代理**：子代理自动继承父级的 MCP 服务器；子代理能看到父代理记忆目录的只读指针；
+    深度 2 起不允许继续派生子代理；子代理内的 `Task`/Agent 调用改为前台阻塞并直接返回报告；
+    `general-purpose` 可获得一层派生能力与 `SendAgentMessage`；`Task` 新增 `context_mode`
+    （`inherited-history` / `inherited-context`），`/btw` 改为只复制当前 context。
+  - **Agent 间留言**：新增 `SendAgentMessage`——目标在同进程运行时入队，否则写进目标待办队列，
+    在它下一轮开头以提醒显示；限 50 条/2000 字符，带 hop 与幂等保护，不写入记忆或转录。
+  - **子任务事件日志**：`Task` 的外部 coding worker（Claude Code / Codex / OpenCode）工具调用与
+    文本进入 `<output>.jsonl` sidecar（seq、脱敏、256 MiB 上限、base64 省略），Task 结果头显示
+    `events_file=`。
+  - **OpenCode worker**：`subagent_type: "opencode"`——本机私有 loopback 服务（随机口令）、
+    会话 turn/steer/stop，`opencode_<session>` 可 follow-up。
+  - **CodeMode**：新增 `code` 工具，在一段纯 JavaScript 里通过 `tools.call/list/describe`
+    调用本 turn 可见的内置工具；审批类工具在脚本内一律失败（请直接调用）。
+  - **Workflow**：新增 `maxCostUsd` 预算（按 SDK 上报 USD 估算，超限中止并中断 in-flight）与
+    `tools` 白名单（脚本内工具），运行结果回执带 `total_cost_usd`/`unpriced`。
+  - **Monitor 脚本源**：`Monitor` 支持 `source: "script"`——一段长驻脚本，用 `emit()` 发事件、
+    `await sleep(ms)` 轮询，脚本结束/超时结束监视；输出走脱敏与 30k 截断。
+  - **协议/CLI**：`write_file` 支持 `encoding: "base64"` / `append` / `move_to` 与
+    `write_file_base64` 能力广告；`agents create --body <file|->` 接受完整创建 body；
+    Bash/`exec_command`/Monitor 的 shell 命令可读取 per-agent 变量（与 secret 同名时 secret 优先）；
+    提交示例支持 `BASH_COMMIT_TRAILER`。
+  - **召回**：父会话与可见 fork 的同一消息只召回/注入一次，优先当前会话副本。
+
 - **工具执行意图落盘**：每个已批准工具在**副作用之前**写一行开始记录（`listener-state/pending-tool-calls.jsonl`），
   返回/异常/中断后写结果。重启恢复据此三分流：已完成 → 直接回放结果不重执行；已开始未完成 → 默认拒绝并
   附拒绝原因；从未开始 → 走正常审批。坏行/不可读一律按「已开始」保守拒绝；**账本不存在**（旧版本升级或
