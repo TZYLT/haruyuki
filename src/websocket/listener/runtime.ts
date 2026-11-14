@@ -2,6 +2,7 @@ import { createContextTracker } from "@/cli/helpers/context-tracker";
 import { createSharedReminderState } from "@/reminders/state";
 import type { PendingControlRequest } from "@/types/protocol_v2";
 import { getWorkingDirectoryScopeKey } from "./cwd";
+import { forgetPendingToolCalls } from "./pending-tool-calls";
 import {
   normalizeConversationId,
   normalizeCwdAgentId,
@@ -396,9 +397,34 @@ export function beginExternalToolNotificationReset(
   };
 }
 
+/**
+ * `docs/51-6` §4.6: a conversation this listener tears down normally drops its
+ * tool-intent ledger rows. This reset is the normal-end signal — a crash never
+ * reaches it, so a failed session keeps its evidence for the next successful
+ * `recoverApprovalStateForSync` rebuild (which clears it after consuming it).
+ *
+ * Fire-and-forget on purpose: every caller of the reset (listener shutdown,
+ * `/clear`) is synchronous, and a lost delete only delays cleanup — the sync
+ * sweep still covers the file, and §4.5 forbids trading correctness for a
+ * synchronous trim.
+ */
+function forgetConversationToolCallEvidence(
+  conversationId: string | null | undefined,
+): void {
+  if (!conversationId) return;
+  void forgetPendingToolCalls(conversationId).catch((error) => {
+    console.warn(
+      `[pending-tool-calls] could not clear the ended conversation ${conversationId}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  });
+}
+
 export function clearConversationRuntimeState(
   runtime: ConversationRuntime,
 ): void {
+  forgetConversationToolCallEvidence(runtime.conversationId);
   invalidateExternalToolNotifications(runtime);
   runtime.turnLifecycle.reset("cancelled");
   releaseListenerTurnContext({

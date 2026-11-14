@@ -3,16 +3,21 @@
 // the conversation and rebuild what can be safely re-presented.
 
 import { APIError } from "@letta-ai/letta-client/core/error";
-import type { ApprovalDecision } from "@/agent/approval-execution";
+import type { ApprovalResult } from "@/agent/approval-execution";
 import {
   getResumeDataFromBackend,
   type ResumeData,
 } from "@/agent/check-approval";
 import {
-  buildFreshDenialApprovals,
-  STALE_APPROVAL_RECOVERY_DENIAL_REASON,
+  buildPendingToolCallRecoveryDecisions,
+  type PendingToolCallRecoveryDecision,
 } from "@/agent/turn-recovery-policy";
 import { getBackend } from "@/backend";
+import {
+  createPendingToolCallEvidenceLookup,
+  forgetPendingToolCalls,
+  readPendingToolCallEvidence,
+} from "./pending-tool-calls";
 import {
   clearRecoveredApprovalState,
   hasInterruptedCacheForScope,
@@ -27,6 +32,88 @@ function isBackendNotFoundError(error: unknown): boolean {
   );
 }
 
+/**
+ * Turn the server's pending approvals into the §4.4 split using this
+ * conversation's `pending-tool-calls.jsonl` evidence: started without a result
+ * denies (`STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON`), completed replays its
+ * recorded outcome as a precomputed result so nothing runs, and unstarted hands
+ * the call to the normal approval path.
+ *
+ * Unreadable evidence, or any damaged row, classifies every call as started:
+ * that is the conservative branch the contract pins (§4.4 last row, §4.5). The
+ * file read itself already warns for `unreadable`; damaged rows are counted
+ * silently there, so the warning is emitted here where the consequence is known.
+ */
+function buildRecoveryDecisions(
+  conversationId: string,
+  pendingApprovals: ResumeData["pendingApprovals"],
+): PendingToolCallRecoveryDecision[] {
+  const evidence = readPendingToolCallEvidence(conversationId);
+  if (evidence.badLineCount > 0) {
+    console.warn(
+      `[pending-tool-calls] ${evidence.badLineCount} unreadable row(s) in the evidence ledger; treating every pending tool call for ${conversationId} as started (deny)`,
+    );
+  }
+  return buildPendingToolCallRecoveryDecisions(
+    pendingApprovals,
+    createPendingToolCallEvidenceLookup(evidence),
+  );
+}
+
+/**
+ * The observer form of the same decisions. `pendingInterruptedResults` is the
+ * approval payload this listener sends as its next input, so each decision gets
+ * the wire shape that carries it: a denial, a replayed tool result for a
+ * completed call (no execution), or a plain approval that the normal path owns.
+ */
+function toPendingInterruptedApprovalResults(
+  decisions: PendingToolCallRecoveryDecision[],
+): ApprovalResult[] {
+  return decisions.map((decision): ApprovalResult => {
+    if (decision.type === "deny") {
+      return {
+        type: "approval",
+        tool_call_id: decision.approval.toolCallId,
+        approve: false,
+        reason: decision.reason,
+      };
+    }
+    if (decision.precomputedResult) {
+      return {
+        type: "tool",
+        tool_call_id: decision.approval.toolCallId,
+        tool_return: decision.precomputedResult.toolReturn,
+        status: decision.precomputedResult.status,
+      };
+    }
+    return {
+      type: "approval",
+      tool_call_id: decision.approval.toolCallId,
+      approve: true,
+    };
+  });
+}
+
+/**
+ * `docs/51-6` §4.6: a crash-retained ledger is spent once this sync has rebuilt
+ * it into decisions. Only the execution owner clears it — an observer sync has
+ * not consumed the evidence, and another process may still be executing the
+ * call it would delete.
+ */
+async function forgetRecoveredToolCallEvidence(
+  conversationId: string,
+): Promise<void> {
+  try {
+    await forgetPendingToolCalls(conversationId);
+  } catch (error) {
+    console.warn(
+      `[pending-tool-calls] could not clear the recovered evidence for ${conversationId}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+}
+
 export async function recoverApprovalStateForSync(
   runtime: ConversationRuntime,
   scope: { agent_id: string | null; conversation_id: string },
@@ -37,7 +124,7 @@ export async function recoverApprovalStateForSync(
   opts: {
     /**
      * The sync came from this conversation's execution owner (see
-     * `SyncCommand.resume_interrupted_turn`): stale denials may start a turn
+     * `SyncCommand.resume_interrupted_turn`): recovered calls may start a turn
      * now instead of waiting for this listener's next user message.
      */
     resumeInterruptedTurn?: boolean;
@@ -117,22 +204,17 @@ export async function recoverApprovalStateForSync(
     return;
   }
 
-  // Interrupted calls become stale denials. An execution-owner sync resumes
-  // them now; observer sync parks them for the next input without closing
-  // calls that another process may still be executing.
-  const staleDenialDecisions: ApprovalDecision[] = pendingApprovals.map(
-    (approval) => ({
-      type: "deny" as const,
-      approval,
-      reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON,
-    }),
+  // Interrupted calls follow the three-way evidence split. An execution-owner
+  // sync resumes them now; observer sync parks them for the next input without
+  // closing calls that another process may still be executing.
+  const decisions = buildRecoveryDecisions(
+    scope.conversation_id,
+    pendingApprovals,
   );
 
   if (!opts.resumeInterruptedTurn) {
-    runtime.pendingInterruptedResults = buildFreshDenialApprovals(
-      pendingApprovals,
-      STALE_APPROVAL_RECOVERY_DENIAL_REASON,
-    );
+    runtime.pendingInterruptedResults =
+      toPendingInterruptedApprovalResults(decisions);
     runtime.pendingInterruptedContext = {
       agentId: scope.agent_id,
       conversationId: scope.conversation_id,
@@ -149,8 +231,9 @@ export async function recoverApprovalStateForSync(
   runtime.recoveredApprovalState = {
     agentId: scope.agent_id,
     conversationId: scope.conversation_id,
-    autoDecisions: staleDenialDecisions,
+    autoDecisions: decisions,
     allApprovals: pendingApprovals,
   };
+  await forgetRecoveredToolCallEvidence(scope.conversation_id);
   return undefined;
 }

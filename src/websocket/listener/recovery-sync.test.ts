@@ -1,14 +1,17 @@
-import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ApprovalDecision } from "@/agent/approval-execution";
-import { STALE_APPROVAL_RECOVERY_DENIAL_REASON } from "@/agent/turn-recovery-policy";
+import { STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON } from "@/agent/turn-recovery-policy";
 import {
   markListenerConnectionInitialized,
   openListenerConnection,
 } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { createRuntime } from "./lifecycle";
+import { appendPendingToolCallStart } from "./pending-tool-calls";
 import { recoverApprovalStateForSync } from "./recovery-sync";
 import { getPendingControlRequests } from "./runtime";
 import { replaySyncStateForRuntime } from "./sync-replay";
@@ -18,6 +21,42 @@ import type {
   IncomingMessage,
   StartListenerOptions,
 } from "./types";
+
+const previousHaruyukiHome = process.env.HARUYUKI_HOME;
+let homeDir = "";
+
+beforeEach(() => {
+  homeDir = mkdtempSync(join(tmpdir(), "haruyuki-recovery-sync-"));
+  process.env.HARUYUKI_HOME = homeDir;
+});
+
+afterEach(() => {
+  if (previousHaruyukiHome === undefined) {
+    delete process.env.HARUYUKI_HOME;
+  } else {
+    process.env.HARUYUKI_HOME = previousHaruyukiHome;
+  }
+  try {
+    rmSync(homeDir, { recursive: true, force: true, maxRetries: 10 });
+  } catch (error) {
+    console.warn(
+      `[recovery-sync.test] could not remove ${homeDir}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+});
+
+/** Record the execution-intent row a crashed call leaves behind (§4.2). */
+async function seedStarted(toolCallId: string): Promise<void> {
+  await appendPendingToolCallStart({
+    runId: "run-1",
+    toolCallId,
+    toolName: "Bash",
+    conversationId: "conv-1",
+    agentId: "agent-1",
+  });
+}
 
 class MockTransport implements LocalTransport {
   readonly kind = "local" as const;
@@ -112,6 +151,7 @@ function connectRuntime(runtime: ConversationRuntime): MockTransport {
 
 describe("recoverApprovalStateForSync restart recovery", () => {
   test("sync does not revive a legacy question as a control request", async () => {
+    await seedStarted(askUserQuestionApproval.toolCallId);
     const runtime = createScopedRuntime();
     const transport = connectRuntime(runtime);
 
@@ -141,6 +181,7 @@ describe("recoverApprovalStateForSync restart recovery", () => {
     expect(runtime.pendingInterruptedResults?.[0]).toMatchObject({
       tool_call_id: "call-ask-1",
       approve: false,
+      reason: STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
     });
 
     transport.sent.length = 0;
@@ -158,7 +199,8 @@ describe("recoverApprovalStateForSync restart recovery", () => {
     ).not.toContain("control_request");
   });
 
-  test("a legacy pending question follows the same stale-denial path as other calls", async () => {
+  test("a legacy pending question follows the evidence split like every other call", async () => {
+    await seedStarted(askUserQuestionApproval.toolCallId);
     const runtime = createScopedRuntime();
 
     await recoverApprovalStateForSync(
@@ -172,7 +214,7 @@ describe("recoverApprovalStateForSync restart recovery", () => {
         type: "approval",
         tool_call_id: "call-ask-1",
         approve: false,
-        reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON,
+        reason: STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
       },
     ]);
     expect(runtime.recoveredApprovalState).toBeNull();
@@ -181,13 +223,16 @@ describe("recoverApprovalStateForSync restart recovery", () => {
 
   test("owner sync with only stale denials holds them for an immediate turn", async () => {
     const runtime = createScopedRuntime();
-    // Auto-allowable, manual, and auto-deniable tools all become stale
-    // denials: nothing is classified, re-run, or re-asked (#1876).
+    // Auto-allowable, manual, and auto-deniable tools all follow the evidence
+    // split: started rows deny, nothing is classified, re-run, or re-asked.
     const stale = [
       { toolCallId: "call-read-1", toolName: "Read", toolArgs: "{}" },
       bashApproval,
       { toolCallId: "call-write-1", toolName: "Write", toolArgs: "{}" },
     ];
+    for (const approval of stale) {
+      await seedStarted(approval.toolCallId);
+    }
 
     await recoverApprovalStateForSync(runtime, scope, createDeps(stale), {
       resumeInterruptedTurn: true,
@@ -202,7 +247,7 @@ describe("recoverApprovalStateForSync restart recovery", () => {
       stale.map((approval) => ({
         type: "deny",
         approval,
-        reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON,
+        reason: STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
       })),
     );
     expect(getPendingControlRequests(runtime.listener, scope)).toHaveLength(0);
@@ -210,6 +255,7 @@ describe("recoverApprovalStateForSync restart recovery", () => {
 
   test("observer sync with only stale denials parks them for this listener's next user message", async () => {
     const runtime = createScopedRuntime();
+    await seedStarted(bashApproval.toolCallId);
 
     // A browser attaching or a readiness probe: another process (a TUI,
     // `haruyuki -p`, a different computer) may still be executing call-bash-1.
@@ -225,7 +271,7 @@ describe("recoverApprovalStateForSync restart recovery", () => {
         type: "approval",
         tool_call_id: "call-bash-1",
         approve: false,
-        reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON,
+        reason: STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
       },
     ]);
     expect(runtime.pendingInterruptedContext).toEqual({
@@ -238,6 +284,7 @@ describe("recoverApprovalStateForSync restart recovery", () => {
 
   test("an owner sync that recovers only stale denials sends them as a turn immediately", async () => {
     const runtime = createScopedRuntime();
+    await seedStarted(bashApproval.toolCallId);
     const transport = connectRuntime(runtime);
     const processed: Array<{
       message: IncomingMessage;
@@ -328,7 +375,7 @@ describe("recoverApprovalStateForSync restart recovery", () => {
           type: "approval",
           tool_call_id: "call-bash-1",
           approve: false,
-          reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON,
+          reason: STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
         },
       ],
     });
@@ -338,6 +385,7 @@ describe("recoverApprovalStateForSync restart recovery", () => {
 
   test("an observer sync never starts a turn for another process's pending tool call", async () => {
     const runtime = createScopedRuntime();
+    await seedStarted(bashApproval.toolCallId);
     const transport = connectRuntime(runtime);
     const processed: IncomingMessage[] = [];
 
@@ -380,7 +428,7 @@ describe("recoverApprovalStateForSync restart recovery", () => {
         type: "approval",
         tool_call_id: "call-bash-1",
         approve: false,
-        reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON,
+        reason: STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
       },
     ]);
     const statusFrames = transport.sent
@@ -432,8 +480,11 @@ describe("recoverApprovalStateForSync restart recovery", () => {
     expect(recoveryCalls).toBe(1);
   });
 
-  test("mixed batch stages stale denials for every interrupted call", async () => {
+  test("mixed batch stages a denial for every interrupted call", async () => {
     const runtime = createScopedRuntime();
+    for (const approval of [bashApproval, askUserQuestionApproval]) {
+      await seedStarted(approval.toolCallId);
+    }
 
     await recoverApprovalStateForSync(
       runtime,
@@ -446,7 +497,7 @@ describe("recoverApprovalStateForSync restart recovery", () => {
         type: "approval",
         tool_call_id: approval.toolCallId,
         approve: false,
-        reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON,
+        reason: STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
       })),
     );
     expect(getPendingControlRequests(runtime.listener, scope)).toHaveLength(0);
@@ -468,23 +519,25 @@ describe("recoverApprovalStateForSync restart recovery", () => {
     expect(getPendingControlRequests(runtime.listener, scope)).toHaveLength(0);
   });
 
-  test("sync wiring denies recovered stale approvals and never auto-runs them", () => {
+  test("sync wiring reads the evidence ledger and never blanket-denies a batch", () => {
     const recoveryPath = fileURLToPath(
       new URL("./recovery-sync.ts", import.meta.url),
     );
     const source = readFileSync(recoveryPath, "utf-8");
 
-    // Interrupted tools become stale denials, never live control requests.
-    // Recovery may not classify or auto-execute restored approvals. The denials
-    // ride on recovered state as deny decisions; the sync caller sends them
-    // as the next turn, and nothing here approves or runs a restored tool.
-    expect(source).toContain('type: "deny" as const,');
-    expect(source).toContain("STALE_APPROVAL_RECOVERY_DENIAL_REASON");
-    expect(source).not.toContain('type: "approve"');
-    expect(source).toContain("clearRecoveredApprovalState(runtime);");
+    // C-06b: every recovered decision comes from the three-way split over the
+    // recorded execution intent (start row / result row / neither), so an
+    // "approve" is only reachable with evidence behind it.
+    expect(source).toContain("readPendingToolCallEvidence(");
+    expect(source).toContain("buildPendingToolCallRecoveryDecisions(");
+    expect(source).toContain("createPendingToolCallEvidenceLookup(");
+    // §4.6: the execution owner clears the evidence after consuming it.
+    expect(source).toContain("forgetPendingToolCalls(");
+    // A blanket stale denial is exactly the gap C-06b closed.
+    expect(source).not.toContain("buildFreshDenialApprovals(");
+    expect(source).not.toContain("STALE_APPROVAL_RECOVERY_DENIAL_REASON");
     expect(source).not.toContain("isInteractiveApprovalTool");
     expect(source).not.toContain("classifyApprovalsWithSuggestions(");
-    expect(source).not.toContain("buildRecoveredAutoDecisions(");
     expect(source).not.toContain("executeApprovalBatch");
   });
 });

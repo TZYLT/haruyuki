@@ -310,6 +310,18 @@ describe("started tool-call recovery", () => {
   test("no recorded start means the call may run exactly once", async () => {
     // Positive control: it proves the counter in the deny case is live, and it
     // is the case a wrong `started -> unstarted` classification would produce.
+    //
+    // The ledger must exist for this to be "unstarted" rather than "no evidence
+    // at all": a missing file is denied by the batch rule (a pre-ledger install
+    // may have executed the call the previous build never logged). Seed one
+    // unrelated row so the file is present but this call has no start.
+    await appendPendingToolCallStart({
+      runId: "run-0",
+      toolCallId: "call-earlier",
+      toolName: "Read",
+      conversationId: "conv-1",
+      agentId: "agent-1",
+    });
     const runtime = createScopedRuntime();
     const executions = { count: 0 };
     try {

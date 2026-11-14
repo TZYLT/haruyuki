@@ -4,7 +4,6 @@ import {
   type ApprovalResult,
   executeApprovalBatch,
 } from "@/agent/approval-execution";
-import type { PendingToolCallOutcome } from "@/agent/turn-recovery-policy";
 import { computeDiffPreviews } from "@/helpers/diff-preview";
 import { formatPermissionDenial } from "@/permissions/format-denial";
 import type { PermissionModeState } from "@/tools/permission-mode-state";
@@ -41,7 +40,10 @@ import {
 import {
   appendPendingToolCallResult,
   appendPendingToolCallStart,
-  type PendingToolCallResult,
+  buildUnstartedToolCallResults,
+  recordInterruptedToolCallResults,
+  recordToolCallResults,
+  recordToolCallStarts,
 } from "./pending-tool-calls";
 import {
   createLifecycleMessageBase,
@@ -554,7 +556,7 @@ export async function handleApprovalStop(params: {
     // first (`docs/51-6` §4.3). If that record cannot be made, the batch must
     // not run at all — a missing start row would turn a crash window into
     // "looks like it never began", which is the double-execution path.
-    const startWriteError = await recordApprovedToolCallStarts({
+    const startWriteError = await recordToolCallStarts({
       decisions: approvedDecisions,
       conversationId,
       agentId,
@@ -782,133 +784,4 @@ export async function handleApprovalStop(params: {
     lastNeedsUserInputToolCallIds,
     lastApprovalContinuationAccepted: true,
   };
-}
-// ── Pending tool-call evidence (`docs/51-6` §4) ─────────────────────
-
-/**
- * Record one `start` row per approved call, in batch order, before
- * `executeApprovals` runs. Returns the first failure instead of throwing so the
- * caller can turn it into a tool error rather than a half-executed batch: after
- * a failure nothing in this batch runs.
- */
-async function recordApprovedToolCallStarts(params: {
-  decisions: Array<Extract<Decision, { type: "approve" }>>;
-  conversationId: string;
-  agentId: string | undefined;
-  runId: string | undefined;
-  appendStart: typeof appendPendingToolCallStart;
-}): Promise<Error | null> {
-  for (const decision of params.decisions) {
-    try {
-      await params.appendStart({
-        runId: params.runId ?? "",
-        toolCallId: decision.approval.toolCallId,
-        toolName: decision.approval.toolName,
-        conversationId: params.conversationId,
-        agentId: params.agentId ?? "",
-      });
-    } catch (error) {
-      return error instanceof Error ? error : new Error(String(error));
-    }
-  }
-  return null;
-}
-
-/**
- * A batch whose start row could not be written never executes. Its approved
- * calls surface as tool errors so the model learns the calls did not run,
- * instead of the turn failing with no explanation.
- */
-function buildUnstartedToolCallResults(
-  decisions: Decision[],
-  error: Error,
-): ApprovalResult[] {
-  return decisions.map((decision) =>
-    decision.type === "deny"
-      ? {
-          type: "approval" as const,
-          tool_call_id: decision.approval.toolCallId,
-          approve: false as const,
-          reason: decision.reason,
-        }
-      : {
-          type: "tool" as const,
-          tool_call_id: decision.approval.toolCallId,
-          tool_return: `Error: tool call was not executed because the harness could not record its start (${error.message}).`,
-          status: "error" as const,
-        },
-  );
-}
-
-/** Map each executed call's outcome onto the ledger's `result` row (§4.2). */
-async function recordToolCallResults(params: {
-  decisions: Decision[];
-  results: ApprovalResult[];
-  runId: string | undefined;
-  abortSignal: AbortSignal;
-  appendResult: typeof appendPendingToolCallResult;
-}): Promise<void> {
-  const resultByToolCallId = new Map(
-    params.results.map((result) => [result.tool_call_id, result] as const),
-  );
-  for (const decision of params.decisions) {
-    const outcome: PendingToolCallOutcome =
-      decision.type === "deny"
-        ? "denied"
-        : outcomeFromExecutionResult(
-            resultByToolCallId.get(decision.approval.toolCallId),
-            params.abortSignal.aborted,
-          );
-    await appendToolCallResultSafely(params.appendResult, {
-      runId: params.runId ?? "",
-      toolCallId: decision.approval.toolCallId,
-      outcome,
-    });
-  }
-}
-
-/** Outcomes for a batch that threw or was interrupted mid-flight. */
-async function recordInterruptedToolCallResults(params: {
-  decisions: Decision[];
-  runId: string | undefined;
-  abortSignal: AbortSignal;
-  appendResult: typeof appendPendingToolCallResult;
-}): Promise<void> {
-  const approvedOutcome: PendingToolCallOutcome = params.abortSignal.aborted
-    ? "cancelled"
-    : "error";
-  for (const decision of params.decisions) {
-    await appendToolCallResultSafely(params.appendResult, {
-      runId: params.runId ?? "",
-      toolCallId: decision.approval.toolCallId,
-      outcome: decision.type === "deny" ? "denied" : approvedOutcome,
-    });
-  }
-}
-
-function outcomeFromExecutionResult(
-  result: ApprovalResult | undefined,
-  aborted: boolean,
-): PendingToolCallOutcome {
-  if (result?.type === "tool" && result.status === "success") return "ok";
-  if (aborted) return "cancelled";
-  return "error";
-}
-
-/**
- * §4.3: a failed result write must not roll back the side effect and must not be
- * hidden — it only reduces the next recovery's precision, which stays deny.
- */
-async function appendToolCallResultSafely(
-  appendResult: typeof appendPendingToolCallResult,
-  entry: PendingToolCallResult,
-): Promise<void> {
-  try {
-    await appendResult(entry);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    console.warn(
-      `[pending-tool-calls] could not record result for ${entry.toolCallId}: ${detail}`,
-    );
-  }
 }

@@ -37,6 +37,12 @@ import {
   createListenerModEvents,
   ensureListenerModAdaptersForAgent,
 } from "./mod-adapter";
+import {
+  buildUnstartedToolCallResults,
+  recordInterruptedToolCallResults,
+  recordToolCallResults,
+  recordToolCallStarts,
+} from "./pending-tool-calls";
 import { getOrCreateConversationPermissionModeStateRef } from "./permission-mode";
 import {
   emitCanonicalMessageDelta,
@@ -550,6 +556,7 @@ async function executeRecoveredApprovalContinuation(params: {
       },
     );
     let approvalResults: Awaited<ReturnType<typeof executeApprovalBatch>>;
+    let startRowsRecorded = false;
     try {
       // Hydration and tool-context preparation sit inside the try: they run
       // after the client_tool_start events above, so a throw here would
@@ -585,19 +592,43 @@ async function executeRecoveredApprovalContinuation(params: {
       runtime.currentToolsetPreference = preparedToolContext.toolsetPreference;
       runtime.currentLoadedTools =
         preparedToolContext.preparedToolContext.loadedToolNames;
-      approvalResults = await executeApprovals(decisions, undefined, {
-        abortSignal: recoveryLease.signal,
-        onStreamingOutput: emitToolExecutionOutput,
-        toolContextId: preparedToolContext.preparedToolContext.contextId,
-        workingDirectory,
-        parentScope:
-          recovered.agentId && recovered.conversationId
-            ? {
-                agentId: recovered.agentId,
-                conversationId: recovered.conversationId,
-              }
-            : undefined,
+      // Intent before side effect (§4.3): a recovered batch records the same
+      // `start` rows the live approval path does, so a crash inside this
+      // execution stays distinguishable from "never started". If the record
+      // cannot be made, the batch must not run at all.
+      const startWriteError = await recordToolCallStarts({
+        decisions: approvedDecisions,
+        conversationId: recovered.conversationId,
+        agentId: recovered.agentId,
+        runId: executionRunId,
       });
+      if (startWriteError) {
+        approvalResults = buildUnstartedToolCallResults(
+          decisions,
+          startWriteError,
+        );
+      } else {
+        startRowsRecorded = true;
+        approvalResults = await executeApprovals(decisions, undefined, {
+          abortSignal: recoveryLease.signal,
+          onStreamingOutput: emitToolExecutionOutput,
+          toolContextId: preparedToolContext.preparedToolContext.contextId,
+          workingDirectory,
+          parentScope:
+            recovered.agentId && recovered.conversationId
+              ? {
+                  agentId: recovered.agentId,
+                  conversationId: recovered.conversationId,
+                }
+              : undefined,
+        });
+        await recordToolCallResults({
+          decisions,
+          results: approvalResults,
+          runId: executionRunId,
+          abortSignal: recoveryLease.signal,
+        });
+      }
     } catch (error) {
       // Execution threw before results exist, so the finished-events
       // emission below never runs. Close the client_tool_start lifecycle
@@ -611,6 +642,15 @@ async function executeRecoveredApprovalContinuation(params: {
       // while the lease is cancelling, so abort+throw still emits exactly
       // once; only a replacement owner suppresses emission.
       emitToolExecutionOutput.flush();
+      if (startRowsRecorded) {
+        // The side effects may have happened. A missing or wrong result row
+        // only lowers the next recovery's precision; it stays conservative.
+        await recordInterruptedToolCallResults({
+          decisions,
+          runId: executionRunId,
+          abortSignal: recoveryLease.signal,
+        });
+      }
       if (runtime.turnLifecycle.isCurrent(recoveryLease)) {
         emitToolExecutionAbortedEvents(socket, runtime, {
           toolCallIds: approvedToolCallIds,

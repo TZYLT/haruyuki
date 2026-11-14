@@ -487,6 +487,14 @@ export type PendingToolCallRecoveryStatus =
  * a filesystem dependency (and of an upward `agent/ -> websocket/` import).
  */
 export interface PendingToolCallEvidenceLookup {
+  /**
+   * Whether the intent ledger exists at all. `false` means there is no evidence
+   * for this conversation — a pre-ledger install or a deleted file — and R11
+   * resolves that to `started` for every call: a build that did not record
+   * intent may already have executed the call. Optional so pure callers that
+   * only model rows stay unchanged; `undefined` means "no batch-level signal".
+   */
+  exists?: boolean;
   status(toolCallId: string): PendingToolCallRecoveryStatus;
   outcome(toolCallId: string): PendingToolCallOutcome | null;
 }
@@ -549,6 +557,10 @@ const COMPLETED_TOOL_CALL_RECOVERY_NOTE: Record<
  *   this is the only shape that keeps "approve" from executing.
  * - `unstarted`: nothing ran, so the normal approval path decides.
  *
+ * A missing ledger (`exists === false`) is not "unstarted": it is "unknown".
+ * R11 matches that batch-level case to `started` so a pending approval carried
+ * over from a build without intent logging is denied instead of re-executed.
+ *
  * This sits beside `rebuildInputWithFreshDenials` rather than inside it: that
  * helper serves TUI and headless resync callers with no listener evidence and
  * exactly one denial reason, and widening it would change their behavior.
@@ -557,6 +569,13 @@ export function buildPendingToolCallRecoveryDecisions(
   approvals: PendingApprovalInfo[],
   evidence: PendingToolCallEvidenceLookup,
 ): PendingToolCallRecoveryDecision[] {
+  if (evidence.exists === false) {
+    return approvals.map((approval) => ({
+      type: "deny" as const,
+      approval,
+      reason: STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
+    }));
+  }
   return approvals.map((approval) => {
     const status = evidence.status(approval.toolCallId);
     if (status === "started") {

@@ -9,6 +9,7 @@ import {
   writeSync,
 } from "node:fs";
 import { basename, join } from "node:path";
+import type { ApprovalResult } from "@/agent/approval-execution";
 import type {
   PendingToolCallEvidenceLookup,
   PendingToolCallOutcome,
@@ -79,12 +80,20 @@ export type PendingToolCallLine =
  * rows carrying an unknown `v`/`kind`: both are "unknown evidence", which the
  * three-way split maps to `started` (conservative deny). `unreadable` means the
  * file could not be read at all and everything is treated the same way.
+ *
+ * `exists` is the batch-level "no evidence at all" flag: the file is absent, so
+ * nothing was ever recorded for this conversation. R11 resolves that case to
+ * `started` too — a pre-ledger install may have executed the call under a build
+ * that did not record intent, and re-running it is the unrecoverable mistake.
+ * A listener started for the first time has no pending approvals anyway, so this
+ * conservative branch costs nothing there.
  */
 export interface PendingToolCallEvidence {
   starts: Map<string, PendingToolCallStartLine>;
   results: Map<string, PendingToolCallResultLine>;
   badLineCount: number;
   unreadable: boolean;
+  exists: boolean;
 }
 
 export interface PendingToolCallWriteOptions {
@@ -215,6 +224,10 @@ export function readPendingToolCallEvidence(
   const starts = new Map<string, PendingToolCallStartLine>();
   const results = new Map<string, PendingToolCallResultLine>();
   let badLineCount = 0;
+  // A missing file is a readable empty ledger, but it is also "no evidence at
+  // all": callers that recover approvals must treat it as unknown, not as
+  // "nothing ran" (see `PendingToolCallEvidence.exists`).
+  const exists = existsSync(getPendingToolCallsPath());
   try {
     forEachJsonlRow(getPendingToolCallsPath(), (line) => {
       const parsed = parsePendingToolCallLine(line);
@@ -243,6 +256,7 @@ export function readPendingToolCallEvidence(
       results: new Map(),
       badLineCount: 0,
       unreadable: true,
+      exists,
     };
   }
   if (conversationId !== undefined) {
@@ -252,7 +266,7 @@ export function readPendingToolCallEvidence(
       if (!starts.has(toolCallId)) results.delete(toolCallId);
     }
   }
-  return { starts, results, badLineCount, unreadable: false };
+  return { starts, results, badLineCount, unreadable: false, exists };
 }
 
 /**
@@ -281,9 +295,161 @@ export function createPendingToolCallEvidenceLookup(
   evidence: PendingToolCallEvidence,
 ): PendingToolCallEvidenceLookup {
   return {
+    exists: evidence.exists,
     status: (toolCallId) => classifyPendingToolCall(evidence, toolCallId),
     outcome: (toolCallId) => evidence.results.get(toolCallId)?.outcome ?? null,
   };
+}
+
+/**
+ * The part of an approval decision the ledger needs to record. Both the
+ * listener's internal `Decision` and `ApprovalDecision` satisfy it, so the live
+ * approval path and the restart-recovery path record the same rows.
+ */
+export type ToolCallLedgerDecision =
+  | {
+      type: "approve";
+      approval: { toolCallId: string; toolName: string; toolArgs: string };
+      reason?: string;
+    }
+  | {
+      type: "deny";
+      approval: { toolCallId: string; toolName: string; toolArgs: string };
+      reason: string;
+    };
+
+/**
+ * Record one `start` row per approved call, in batch order, before the batch
+ * executes. Returns the first failure instead of throwing so the caller can turn
+ * it into a tool error rather than a half-executed batch: after a failure
+ * nothing in this batch runs (§4.3).
+ */
+export async function recordToolCallStarts(params: {
+  decisions: Array<Extract<ToolCallLedgerDecision, { type: "approve" }>>;
+  conversationId: string;
+  agentId: string | undefined;
+  runId: string | undefined;
+  /** Test seam; production and recovery use the real append. */
+  appendStart?: typeof appendPendingToolCallStart;
+}): Promise<Error | null> {
+  const appendStart = params.appendStart ?? appendPendingToolCallStart;
+  for (const decision of params.decisions) {
+    try {
+      await appendStart({
+        runId: params.runId ?? "",
+        toolCallId: decision.approval.toolCallId,
+        toolName: decision.approval.toolName,
+        conversationId: params.conversationId,
+        agentId: params.agentId ?? "",
+      });
+    } catch (error) {
+      return error instanceof Error ? error : new Error(String(error));
+    }
+  }
+  return null;
+}
+
+/**
+ * A batch whose start row could not be written never executes. Its approved
+ * calls surface as tool errors so the model learns the calls did not run,
+ * instead of the turn failing with no explanation.
+ */
+export function buildUnstartedToolCallResults(
+  decisions: ToolCallLedgerDecision[],
+  error: Error,
+): ApprovalResult[] {
+  return decisions.map((decision) =>
+    decision.type === "deny"
+      ? {
+          type: "approval" as const,
+          tool_call_id: decision.approval.toolCallId,
+          approve: false as const,
+          reason: decision.reason,
+        }
+      : {
+          type: "tool" as const,
+          tool_call_id: decision.approval.toolCallId,
+          tool_return: `Error: tool call was not executed because the harness could not record its start (${error.message}).`,
+          status: "error" as const,
+        },
+  );
+}
+
+/** Map each executed call's outcome onto the ledger's `result` row (§4.2). */
+export async function recordToolCallResults(params: {
+  decisions: ToolCallLedgerDecision[];
+  results: ApprovalResult[];
+  runId: string | undefined;
+  abortSignal: AbortSignal;
+  /** Test seam; production and recovery use the real append. */
+  appendResult?: typeof appendPendingToolCallResult;
+}): Promise<void> {
+  const appendResult = params.appendResult ?? appendPendingToolCallResult;
+  const resultByToolCallId = new Map(
+    params.results.map((result) => [result.tool_call_id, result] as const),
+  );
+  for (const decision of params.decisions) {
+    const outcome: PendingToolCallOutcome =
+      decision.type === "deny"
+        ? "denied"
+        : outcomeFromExecutionResult(
+            resultByToolCallId.get(decision.approval.toolCallId),
+            params.abortSignal.aborted,
+          );
+    await appendToolCallResultSafely(appendResult, {
+      runId: params.runId ?? "",
+      toolCallId: decision.approval.toolCallId,
+      outcome,
+    });
+  }
+}
+
+/** Outcomes for a batch that threw or was interrupted mid-flight. */
+export async function recordInterruptedToolCallResults(params: {
+  decisions: ToolCallLedgerDecision[];
+  runId: string | undefined;
+  abortSignal: AbortSignal;
+  /** Test seam; production and recovery use the real append. */
+  appendResult?: typeof appendPendingToolCallResult;
+}): Promise<void> {
+  const appendResult = params.appendResult ?? appendPendingToolCallResult;
+  const approvedOutcome: PendingToolCallOutcome = params.abortSignal.aborted
+    ? "cancelled"
+    : "error";
+  for (const decision of params.decisions) {
+    await appendToolCallResultSafely(appendResult, {
+      runId: params.runId ?? "",
+      toolCallId: decision.approval.toolCallId,
+      outcome: decision.type === "deny" ? "denied" : approvedOutcome,
+    });
+  }
+}
+
+function outcomeFromExecutionResult(
+  result: ApprovalResult | undefined,
+  aborted: boolean,
+): PendingToolCallOutcome {
+  if (result?.type === "tool" && result.status === "success") return "ok";
+  if (aborted) return "cancelled";
+  return "error";
+}
+
+/**
+ * §4.3: a failed result write must not roll back the side effect and must not be
+ * hidden — it only reduces the next recovery's precision, which stays deny.
+ */
+async function appendToolCallResultSafely(
+  appendResult: typeof appendPendingToolCallResult,
+  entry: PendingToolCallResult,
+): Promise<void> {
+  try {
+    await appendResult(entry);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.warn(
+      `[pending-tool-calls] could not record result for ${entry.toolCallId}: ${detail}`,
+    );
+  }
 }
 
 /**
@@ -363,7 +529,11 @@ function parsePendingToolCallLine(line: string): PendingToolCallLine | null {
   if (!isRecord(parsed) || parsed.v !== PENDING_TOOL_CALLS_VERSION) return null;
   if (parsed.kind === "start") {
     if (
-      !isNonEmptyString(parsed.runId) ||
+      // `runId`/`agentId` may legitimately be empty: an approval batch started
+      // outside a run (e.g. an approval-recovery continuation before the run id
+      // exists) still records intent. They are metadata, not identity — the
+      // line is keyed by `toolCallId` and filtered by `conversationId`.
+      typeof parsed.runId !== "string" ||
       !isNonEmptyString(parsed.toolCallId) ||
       typeof parsed.toolName !== "string" ||
       typeof parsed.conversationId !== "string" ||
@@ -385,7 +555,7 @@ function parsePendingToolCallLine(line: string): PendingToolCallLine | null {
   }
   if (parsed.kind === "result") {
     if (
-      !isNonEmptyString(parsed.runId) ||
+      typeof parsed.runId !== "string" ||
       !isNonEmptyString(parsed.toolCallId) ||
       !isOutcome(parsed.outcome) ||
       typeof parsed.finishedAt !== "string"

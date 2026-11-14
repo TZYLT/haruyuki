@@ -145,6 +145,9 @@ describe("tolerant read", () => {
     expect(evidence.results.size).toBe(0);
     expect(evidence.badLineCount).toBe(0);
     expect(evidence.unreadable).toBe(false);
+    // …but it is "no evidence at all": recovery must treat it as unknown (§4.4
+    // + the R11 ruling), which `buildPendingToolCallRecoveryDecisions` does.
+    expect(evidence.exists).toBe(false);
   });
 
   test("damaged and unknown-version rows are skipped and counted", async () => {
@@ -171,6 +174,8 @@ describe("tolerant read", () => {
     try {
       const evidence = readPendingToolCallEvidence("conv-1");
       expect(evidence.unreadable).toBe(true);
+      // The file is there; it is the read that failed.
+      expect(evidence.exists).toBe(true);
       expect(evidence.starts.size).toBe(0);
       expect(classifyPendingToolCall(evidence, "call-1")).toBe("started");
       expect(warn).toHaveBeenCalled();
