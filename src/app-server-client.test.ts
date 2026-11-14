@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import {
   type AppServerSocketLike,
   type AppServerSocketOptions,
@@ -6,15 +7,17 @@ import {
   isAppServerInfoResponseMessage,
   resolveAppServerChannelUrl,
 } from "./app-server-client";
+import { waitForSocketOpen } from "./app-server-client-shared";
 import type { DreamStatusResponseMessage } from "./types/app-server-protocol";
 
-type Listener = (event: unknown) => void;
+type Listener = (...args: unknown[]) => void;
 
 class FakeSocket implements AppServerSocketLike {
   static instances: FakeSocket[] = [];
 
   readyState = 0;
   readonly sent: string[] = [];
+  aborted = false;
   private readonly listeners = new Map<string, Set<Listener>>();
 
   constructor(
@@ -43,6 +46,18 @@ class FakeSocket implements AppServerSocketLike {
     this.listeners.get(type)?.delete(listener);
   }
 
+  on(type: string, listener: Listener): void {
+    this.addEventListener(type, listener);
+  }
+
+  off(type: string, listener: Listener): void {
+    this.removeEventListener(type, listener);
+  }
+
+  listenerCount(type: string): number {
+    return this.listeners.get(type)?.size ?? 0;
+  }
+
   open(): void {
     this.readyState = 1;
     this.emit("open", {});
@@ -52,9 +67,24 @@ class FakeSocket implements AppServerSocketLike {
     this.emit("message", { data: JSON.stringify(message) });
   }
 
-  private emit(type: string, event: unknown): void {
+  rejectUpgrade(statusCode: number, body: string): void {
+    const response = Object.assign(new EventEmitter(), { statusCode });
+    this.emit(
+      "unexpected-response",
+      {
+        abort: () => {
+          this.aborted = true;
+        },
+      },
+      response,
+    );
+    response.emit("data", Buffer.from(body));
+    response.emit("end");
+  }
+
+  emit(type: string, ...args: unknown[]): void {
     for (const listener of this.listeners.get(type) ?? []) {
-      listener(event);
+      listener(...args);
     }
   }
 }
@@ -343,6 +373,57 @@ describe("app-server client", () => {
     client.close();
 
     expect(disconnects).toEqual([]);
+  });
+
+  test("reports the rejection body when the upgrade is refused", async () => {
+    const { client, control } = createFakeClient();
+    const connecting = client.connect();
+    control.rejectUpgrade(403, '{"error":"Forbidden"}');
+
+    await expect(connecting).rejects.toThrow(
+      'App-server WebSocket failed to open: HTTP 403: {"error":"Forbidden"}',
+    );
+    expect(control.aborted).toBe(true);
+    expect(control.listenerCount("open")).toBe(0);
+    expect(control.listenerCount("error")).toBe(0);
+    expect(control.listenerCount("unexpected-response")).toBe(0);
+    client.close();
+  });
+
+  test("clears every wait-for-open listener after a rejected upgrade", async () => {
+    const socket = new FakeSocket("ws://127.0.0.1:4500/ws");
+    const opening = waitForSocketOpen(socket);
+
+    socket.rejectUpgrade(403, '{"error":"Forbidden"}');
+
+    await expect(opening).rejects.toThrow("HTTP 403");
+    for (const type of ["open", "error", "close", "unexpected-response"]) {
+      expect(socket.listenerCount(type)).toBe(0);
+    }
+  });
+
+  test("caps the rejection body read at 2 KB", async () => {
+    const socket = new FakeSocket("ws://127.0.0.1:4500/ws");
+    const opening = waitForSocketOpen(socket);
+
+    socket.rejectUpgrade(403, "x".repeat(5000));
+
+    await expect(opening).rejects.toThrow(`HTTP 403: ${"x".repeat(2048)}`);
+    expect(socket.listenerCount("unexpected-response")).toBe(0);
+  });
+
+  test("reports the partial rejection body after the one-second timeout", async () => {
+    const socket = new FakeSocket("ws://127.0.0.1:4500/ws");
+    const opening = waitForSocketOpen(socket);
+    const response = Object.assign(new EventEmitter(), { statusCode: 401 });
+
+    socket.emit("unexpected-response", { abort: () => {} }, response);
+    response.emit("data", Buffer.from("partial"));
+
+    await expect(opening).rejects.toThrow("HTTP 401: partial");
+    for (const type of ["open", "error", "close", "unexpected-response"]) {
+      expect(socket.listenerCount(type)).toBe(0);
+    }
   });
 
   test("wraps sync, abort, and input commands", async () => {

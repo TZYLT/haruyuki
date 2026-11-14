@@ -68,6 +68,13 @@ export interface GetResumeDataOptions {
    * Defaults to true to preserve existing /resume behavior.
    */
   includeMessageHistory?: boolean;
+  /**
+   * Recovery decides from the pending set, so it must see a failed read as a
+   * failure rather than as an empty one — an empty result means "nothing is
+   * pending", which would silently drop a denial the turn still owes. The
+   * interactive `/resume` path keeps the empty fallback.
+   */
+  throwOnReadError?: boolean;
 }
 
 type ApprovalMessage = Message & {
@@ -636,6 +643,8 @@ export async function getResumeDataFromBackend(
     if (error instanceof APIError && isNotFoundError(error)) {
       throw error;
     }
+    // Recovery callers opt in: a swallowed read must not look like "no pending".
+    if (options.throwOnReadError) throw error;
     console.error("Error getting resume data:", error);
     return { pendingApproval: null, pendingApprovals: [], messageHistory: [] };
   }

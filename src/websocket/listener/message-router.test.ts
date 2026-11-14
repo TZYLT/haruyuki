@@ -8,6 +8,7 @@ import {
 } from "@/tools/manager";
 import { CHANNEL_SERVICE_COMMAND_TYPES } from "@/types/service-protocol";
 import {
+  getOrCreateProcessTransport,
   markListenerConnectionInitialized,
   openListenerConnection,
   subscribeListenerConnection,
@@ -59,9 +60,8 @@ describe("listener message router ownership handoff", () => {
     setActiveRuntime(null);
   });
 
-  test("a direct turn's transport follows a replacement WebSocket", async () => {
+  test("a queued turn's transport follows a replacement WebSocket", async () => {
     const listener = createRuntime();
-    const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
     const opts = makeListenerOptions();
     const scope = { agent_id: "agent-1", conversation_id: "conv-1" };
     const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
@@ -98,7 +98,7 @@ describe("listener message router ownership handoff", () => {
         runtime: listener,
         socket: original.socket,
         opts,
-        processQueuedTurn: async () => {},
+        processIncomingMessage: async () => {},
         fileCommandSession: { handle: () => false },
         getParsedRuntimeScope: () => null,
         replaySyncStateForRuntime: async () => {},
@@ -114,11 +114,13 @@ describe("listener message router ownership handoff", () => {
         trackListenerError: (error) => {
           throw error;
         },
-        processIncomingMessage: async (incoming, transport, conversation) => {
-          expect(incoming.messages).toEqual([
+        processQueuedTurn: async (queuedTurn) => {
+          expect(queuedTurn.messages).toEqual([
             expect.objectContaining({ role: "user" }),
           ]);
-          expect(conversation).toBe(runtime);
+          // The drain owns the turn; it hands the queued turn the stable
+          // process transport rather than a captured raw socket.
+          const transport = getOrCreateProcessTransport(listener);
           transports.push(transport);
           await turnFinished;
         },
@@ -370,20 +372,18 @@ describe("listener message router ownership handoff", () => {
     );
   });
 
-  test("deduplicates retries on a directly-owned input", async () => {
+  test("deduplicates retries on a queued input", async () => {
     const listener = createRuntime();
     const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
     const socket = new MockSocket();
     const sent: unknown[] = [];
-    const processIncomingMessage = mock(
-      async (_incoming: IncomingMessage) => {},
-    );
+    const processQueuedTurn = mock(async (_incoming: IncomingMessage) => {});
     setActiveRuntime(listener);
     const handleMessage = createListenerMessageHandler({
       runtime: listener,
       socket: socket as unknown as WebSocket,
       opts: makeListenerOptions(),
-      processQueuedTurn: async () => {},
+      processIncomingMessage: async () => {},
       fileCommandSession: { handle: () => false },
       getParsedRuntimeScope: () => null,
       replaySyncStateForRuntime: async () => {},
@@ -398,7 +398,7 @@ describe("listener message router ownership handoff", () => {
       },
       runDetachedListenerTask: () => {},
       trackListenerError: () => {},
-      processIncomingMessage,
+      processQueuedTurn,
     });
 
     await handleMessage(
@@ -449,13 +449,13 @@ describe("listener message router ownership handoff", () => {
     );
     await runtime.messageQueue;
 
-    expect(processIncomingMessage).toHaveBeenCalledTimes(1);
+    expect(processQueuedTurn).toHaveBeenCalledTimes(1);
     expect(sent).toContainEqual(
       expect.objectContaining({
         type: "input_accepted",
         request_id: "input-direct",
         accepted: true,
-        disposition: "started",
+        disposition: "queued",
       }),
     );
     expect(sent).toContainEqual(
@@ -463,7 +463,7 @@ describe("listener message router ownership handoff", () => {
         type: "input_accepted",
         request_id: "input-direct-retry",
         accepted: true,
-        disposition: "started",
+        disposition: "queued",
       }),
     );
   });

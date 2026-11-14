@@ -49,15 +49,20 @@ export type AppServerExternalToolCallHandler = (
   request: ExternalToolCallRequestMessage,
 ) => Promise<ExternalToolCallResult> | ExternalToolCallResult;
 
+export type AppServerSocketListener = (
+  event: unknown,
+  ...args: unknown[]
+) => void;
+
 export interface AppServerSocketLike {
   readyState: number;
   send(data: string): void;
   close(): void;
-  addEventListener?(type: string, listener: (event: unknown) => void): void;
-  removeEventListener?(type: string, listener: (event: unknown) => void): void;
-  on?(type: string, listener: (event: unknown) => void): void;
-  off?(type: string, listener: (event: unknown) => void): void;
-  once?(type: string, listener: (event: unknown) => void): void;
+  addEventListener?(type: string, listener: AppServerSocketListener): void;
+  removeEventListener?(type: string, listener: AppServerSocketListener): void;
+  on?(type: string, listener: AppServerSocketListener): void;
+  off?(type: string, listener: AppServerSocketListener): void;
+  once?(type: string, listener: AppServerSocketListener): void;
 }
 
 export interface AppServerSocketOptions {
@@ -145,6 +150,7 @@ export type PendingRequest = {
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 export const WEBSOCKET_OPEN_STATE = 1;
+const WEBSOCKET_CONNECTING_STATE = 0;
 
 export function getGlobalWebSocket(): AppServerSocketConstructor | undefined {
   return (globalThis as { WebSocket?: AppServerSocketConstructor }).WebSocket;
@@ -183,7 +189,7 @@ export function resolveAppServerChannelUrl(
 export function attachSocketListener(
   socket: AppServerSocketLike,
   type: string,
-  listener: (event: unknown) => void,
+  listener: AppServerSocketListener,
 ): () => void {
   if (socket.addEventListener && socket.removeEventListener) {
     socket.addEventListener(type, listener);
@@ -216,28 +222,150 @@ function onceSocketEvent(
   return detach;
 }
 
+/** Upper bound on the rejection body captured before failing an open. */
+const MAX_UNEXPECTED_RESPONSE_BYTES = 2 * 1024;
+/** How long to wait for the rejection body before reporting what arrived. */
+const UNEXPECTED_RESPONSE_TIMEOUT_MS = 1_000;
+
+interface UpgradeResponseLike {
+  statusCode?: number;
+  on(event: string, listener: (...args: unknown[]) => void): void;
+}
+
+interface UpgradeRequestLike {
+  abort?: () => void;
+}
+
+function unexpectedResponseError(statusCode: number, body: string): Error {
+  return new Error(
+    `App-server WebSocket failed to open: HTTP ${statusCode}: ${body}`,
+  );
+}
+
+/**
+ * Register a non-DOM socket event such as `unexpected-response`.
+ *
+ * `ws` exposes `addEventListener` but silently ignores every type outside
+ * open/message/error/close, so its EventEmitter surface must be preferred when
+ * available.
+ */
+function attachNonDomSocketListener(
+  socket: AppServerSocketLike,
+  type: string,
+  listener: AppServerSocketListener,
+): () => void {
+  if (socket.on) {
+    socket.on(type, listener);
+    return () => socket.off?.(type, listener);
+  }
+  return attachSocketListener(socket, type, listener);
+}
+
+/**
+ * Close a socket whose upgrade never opened.
+ *
+ * `ws` leaves a socket with a handled `unexpected-response` in CONNECTING, and
+ * closing a CONNECTING socket emits an `error`. Consume that error and the
+ * close event with one-shot sinks so a later `client.close()` cannot raise an
+ * unhandled error and no temporary listener outlives the socket.
+ */
+function closeRejectedSocket(socket: AppServerSocketLike): void {
+  if (socket.readyState !== WEBSOCKET_CONNECTING_STATE) return;
+  let detachError = () => {};
+  const detachClose = onceSocketEvent(socket, "close", () => {
+    detachError();
+  });
+  detachError = onceSocketEvent(socket, "error", () => {
+    detachClose();
+  });
+  try {
+    socket.close();
+  } catch {
+    detachError();
+    detachClose();
+  }
+}
+
 export function waitForSocketOpen(socket: AppServerSocketLike): Promise<void> {
   if (socket.readyState === WEBSOCKET_OPEN_STATE) {
     return Promise.resolve();
   }
 
   return new Promise((resolve, reject) => {
-    let detachOpen = () => {};
-    let detachError = () => {};
+    const detachers: Array<() => void> = [];
+    let settled = false;
+    let rejectionTimer: ReturnType<typeof setTimeout> | undefined;
+
     const cleanup = () => {
-      detachOpen();
-      detachError();
+      if (rejectionTimer !== undefined) {
+        clearTimeout(rejectionTimer);
+        rejectionTimer = undefined;
+      }
+      for (const detach of detachers.splice(0)) detach();
     };
-    detachOpen = onceSocketEvent(socket, "open", () => {
+    const settle = (error?: Error) => {
+      if (settled) return;
+      settled = true;
       cleanup();
-      resolve();
-    });
-    detachError = onceSocketEvent(socket, "error", (event) => {
-      cleanup();
-      reject(
-        new Error(`App-server WebSocket failed to open: ${String(event)}`),
-      );
-    });
+      if (error) {
+        reject(error);
+      } else {
+        resolve();
+      }
+    };
+
+    detachers.push(
+      onceSocketEvent(socket, "open", () => settle()),
+      onceSocketEvent(socket, "error", (event) =>
+        settle(
+          new Error(`App-server WebSocket failed to open: ${String(event)}`),
+        ),
+      ),
+      // A server may close a pending upgrade without an `error` or a
+      // rejection response; settle instead of leaving `connect()` pending.
+      attachSocketListener(socket, "close", () =>
+        settle(
+          new Error(
+            "App-server WebSocket failed to open: connection closed before open",
+          ),
+        ),
+      ),
+      attachNonDomSocketListener(socket, "unexpected-response", (...args) => {
+        const request = args[0] as UpgradeRequestLike | undefined;
+        const response = args[1] as UpgradeResponseLike | undefined;
+        const statusCode =
+          typeof response?.statusCode === "number" ? response.statusCode : 0;
+        let body = "";
+        let finished = false;
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          settle(unexpectedResponseError(statusCode, body));
+          // Release the pending handshake after the promise is settled and the
+          // listeners are detached: ws leaves the request open once a caller
+          // handles `unexpected-response`, and an aborted request must not keep
+          // the process alive after the failure is reported.
+          request?.abort?.();
+          closeRejectedSocket(socket);
+        };
+
+        response?.on("data", (chunk) => {
+          if (finished || body.length >= MAX_UNEXPECTED_RESPONSE_BYTES) return;
+          body += messageDataToString(chunk).slice(
+            0,
+            MAX_UNEXPECTED_RESPONSE_BYTES - body.length,
+          );
+          if (body.length >= MAX_UNEXPECTED_RESPONSE_BYTES) finish();
+        });
+        response?.on("end", finish);
+        response?.on("close", finish);
+        if (!response) {
+          finish();
+          return;
+        }
+        rejectionTimer = setTimeout(finish, UNEXPECTED_RESPONSE_TIMEOUT_MS);
+      }),
+    );
   });
 }
 

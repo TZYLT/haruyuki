@@ -11,7 +11,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -21,6 +20,7 @@ import path from "node:path";
 import { isConfirmedUnusableDirectory } from "@/helpers/usable-directory";
 import type { PermissionMode } from "@/permissions/mode";
 import { APP_DIR_NAME } from "@/utils/app-paths";
+import { renameSyncWithRetry } from "@/utils/rename-sync-with-retry";
 import {
   flushAbandonedRemoteSettingsLock,
   releaseRemoteSettingsLock,
@@ -286,7 +286,7 @@ function writeCwdRepairJournal(
   try {
     mkdirSync(path.dirname(settingsPath), { recursive: true });
     writeFileSync(tempPath, JSON.stringify({ cwdDeletes, id }, null, 2));
-    renameSync(tempPath, journalPath);
+    renameSyncWithRetry(tempPath, journalPath);
     return id;
   } catch {
     if (process.env.HARUYUKI_DEBUG) {
@@ -528,7 +528,7 @@ function persistRemoteSettingsSync(generation: number): boolean {
       generation,
     );
     writeFileSync(tempPath, JSON.stringify(settings, null, 2));
-    renameSync(tempPath, settingsPath);
+    renameSyncWithRetry(tempPath, settingsPath);
     settleRemoteSettingsGeneration(generation);
     cleanupCwdRepairJournals(current.repairJournals);
     return true;
@@ -578,7 +578,7 @@ async function persistPendingRemoteSettings(): Promise<void> {
       // snapshot can only publish before the repair (which then wins) or be
       // discarded after it.
       if (generation === _settingsGeneration) {
-        renameSync(tempPath, settingsPath);
+        renameSyncWithRetry(tempPath, settingsPath);
         published = true;
         settleRemoteSettingsGeneration(generation);
         cleanupCwdRepairJournals(current.repairJournals);

@@ -34,7 +34,7 @@
   "src/tools/manager.ts": 2602,
   "src/tools/tool-execution-context.test.ts": 1092,
   "src/types/protocol_v2.ts": 2730,
-  "src/websocket/listen-client-concurrency.test.ts": 2555,
+  "src/websocket/listen-client-concurrency.test.ts": 2529,
   "src/websocket/listen-client-protocol.test.ts": 5624,
   "src/websocket/listener/commands/memory.ts": 1113,
   "src/websocket/listener/file-commands.ts": 1052,

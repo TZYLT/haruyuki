@@ -119,7 +119,6 @@ import {
   overlayResidentLocalMessageSuffix,
   overlayResidentLocalMessageTail,
   readJsonFile,
-  readJsonlFile,
   readJsonlFileSuffix,
   readLocalTranscriptTailWindow,
   repairSyntheticConversationTimestamps,
@@ -135,6 +134,7 @@ import {
   validateUnreadTranscriptHead,
   writeLocalTranscriptManifest,
 } from "./local-transcript";
+import { readJsonlFile } from "./local-transcript-read";
 import type {
   LocalAgentRecord,
   StoredConversation,

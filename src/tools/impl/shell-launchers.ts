@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 
 const SEP = "\u0000";
@@ -206,12 +206,23 @@ function hasFileExtension(executable: string): boolean {
   return /\.[^.]+$/.test(basename);
 }
 
+function shellCandidateExists(candidate: string): boolean {
+  try {
+    // MSIX app execution aliases are reparse points: stat/exists can report
+    // false even though Windows can launch them. Inspect the entry itself.
+    lstatSync(candidate);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function resolveExecutablePath(
   executable: string,
   env: NodeJS.ProcessEnv,
 ): string | null {
   if (isAbsolute(executable) || hasPathSeparator(executable)) {
-    return existsSync(executable) ? executable : null;
+    return shellCandidateExists(executable) ? executable : null;
   }
 
   const pathDelimiter = process.platform === "win32" ? ";" : delimiter;
@@ -226,7 +237,7 @@ function resolveExecutablePath(
   for (const entry of pathEntries) {
     for (const name of executableNames) {
       const candidate = join(entry, name);
-      if (existsSync(candidate)) {
+      if (shellCandidateExists(candidate)) {
         return candidate;
       }
     }

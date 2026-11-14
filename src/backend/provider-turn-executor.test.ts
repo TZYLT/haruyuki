@@ -793,6 +793,70 @@ describe("ProviderTurnExecutor", () => {
     expect(usage?.context_tokens).toBe(1025);
   });
 
+  test("reports step_count 1 for a completed provider step", async () => {
+    const adapter: ProviderStreamAdapter = {
+      async *stream() {
+        yield providerStreamPart(
+          part({
+            type: "done",
+            reason: "stop",
+            message: assistantMessage({
+              ...emptyLocalUsage(),
+              input: 10,
+              totalTokens: 10,
+            }),
+          }),
+        );
+      },
+    };
+
+    const chunks = await collect(
+      await new ProviderTurnExecutor(adapter).execute(input()),
+    );
+    const usage = chunks.find(
+      (chunk) => chunk.message_type === "usage_statistics",
+    ) as { step_count?: number } | undefined;
+
+    expect(usage?.step_count).toBe(1);
+  });
+
+  test("emits step_count when the provider reports no usage", async () => {
+    const steps = [
+      assistantMessage({ ...emptyLocalUsage(), input: 10, totalTokens: 10 }),
+      {
+        ...assistantMessage(),
+        usage: undefined as unknown as LocalAssistantMessage["usage"],
+      },
+    ];
+    const adapter: ProviderStreamAdapter = {
+      async *stream() {
+        const message = steps.shift();
+        yield providerStreamPart(
+          part({ type: "done", reason: "stop", message }),
+        );
+      },
+    };
+    const executor = new ProviderTurnExecutor(adapter);
+
+    const usageChunks: LettaStreamingResponse[] = [];
+    for (let step = 0; step < 2; step++) {
+      const chunks = await collect(await executor.execute(input()));
+      usageChunks.push(
+        ...chunks.filter((chunk) => chunk.message_type === "usage_statistics"),
+      );
+    }
+
+    // A step with no token usage is still a step: dropping its chunk made
+    // step_count permanently zero on the local path.
+    expect(usageChunks).toHaveLength(2);
+    expect(
+      usageChunks.map((chunk) => (chunk as { step_count?: number }).step_count),
+    ).toEqual([1, 1]);
+    expect(
+      (usageChunks[1] as { prompt_tokens?: number }).prompt_tokens,
+    ).toBeUndefined();
+  });
+
   test("normalizes provider errors into local error chunks", async () => {
     const adapter: ProviderStreamAdapter = {
       async *stream() {

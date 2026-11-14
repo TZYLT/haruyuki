@@ -34,7 +34,6 @@ import {
   mkdir,
   open,
   readFile,
-  rename,
   stat,
   unlink,
   writeFile,
@@ -46,6 +45,7 @@ import {
   appHomePath,
 } from "@/utils/app-paths";
 import { debugLog } from "@/utils/debug";
+import { renameAsyncWithRetry } from "@/utils/rename-sync-with-retry";
 import type { UsageContextBreakdown } from "@/utils/usage-context";
 import {
   addUsageCost,
@@ -556,12 +556,7 @@ async function writeUsageLedger(
   const body = records.map((record) => `${JSON.stringify(record)}\n`).join("");
   const tempPath = `${path}.tmp`;
   await writeFile(tempPath, body, "utf8");
-  try {
-    await rename(tempPath, path);
-  } catch {
-    // Windows refuses to rename over an existing file; remove it first.
-    await writeFile(path, body, "utf8");
-  }
+  await renameAsyncWithRetry(tempPath, path);
 }
 
 /**

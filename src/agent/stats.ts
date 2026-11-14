@@ -90,9 +90,10 @@ export interface SessionStatsSnapshot {
   /**
    * Model requests the session made, counted from `usage_statistics` reports.
    *
-   * `usage.stepCount` only moves when a backend sends `step_count` chunks, and
-   * the local path never does — so the session's own count is the honest one,
-   * and `getSnapshot` folds it into `usage.stepCount` (see below).
+   * `usage.stepCount` moves when a backend sends `step_count` chunks. The local
+   * path reports one per completed step, but a stream that ends early can lose
+   * the last one, so the session's own count is the honest floor and
+   * `getSnapshot` folds it into `usage.stepCount` (see below).
    */
   requestCount: number;
   /** Composition of the last request the session assembled, when known. */

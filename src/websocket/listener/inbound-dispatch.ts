@@ -12,7 +12,6 @@ import {
 import {
   recordListenerInboundUserMessages,
   scheduleQueuePump,
-  shouldProcessInboundMessageDirectly,
   shouldQueueInboundMessage,
 } from "./queue";
 import { emitLoopErrorNotice } from "./recoverable-notices";
@@ -159,10 +158,10 @@ export function dispatchInboundMessageWhenReady(params: {
         acknowledgeInput({ accepted: true, disposition: acceptedDisposition });
         return;
       }
-      if (
-        shouldQueueInboundMessage(incoming) &&
-        !shouldProcessInboundMessageDirectly(runtime, incoming)
-      ) {
+      // Every content-bearing inbound payload is queued, so one pump owns turn
+      // ordering for WebSocket, app-server and HTTP callers. The direct
+      // handoff below stays for non-content payloads (approval responses).
+      if (shouldQueueInboundMessage(incoming)) {
         const accepted = enqueueInboundUserMessage(runtime, incoming);
         if (accepted) {
           rememberAcceptedInputDisposition(runtime, clientMessageId, "queued");

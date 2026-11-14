@@ -198,7 +198,7 @@ test("direct input to a hidden conversation is refused before the turn starts", 
   expect(JSON.stringify(socket.sent)).toContain(HIDDEN_CONVERSATION_READ_ONLY);
 });
 
-test("direct input to an ordinary conversation still starts a turn", async () => {
+test("input to an ordinary conversation is accepted and queued", async () => {
   stubConversationList([{ id: VISIBLE_SCOPE.conversation_id }]);
   const socket = new MockSocket();
   const listener = await openSubscribedListener(socket, VISIBLE_SCOPE);
@@ -207,8 +207,10 @@ test("direct input to an ordinary conversation still starts a turn", async () =>
     VISIBLE_SCOPE.agent_id,
     VISIBLE_SCOPE.conversation_id,
   );
-  const processIncomingMessage = mock(async () => {});
-  let ack: { accepted: boolean } | undefined;
+  const processQueuedTurn = mock(async () => {});
+  let ack:
+    | { accepted: boolean; disposition?: "started" | "queued" }
+    | undefined;
 
   dispatchInboundMessageWhenReady({
     listener,
@@ -222,8 +224,8 @@ test("direct input to an ordinary conversation still starts a turn", async () =>
     },
     socket: socket as never,
     options: makeOptions("test-client"),
-    processQueuedTurn: mock(async () => {}),
-    processIncomingMessage,
+    processQueuedTurn,
+    processIncomingMessage: mock(async () => {}),
     trackListenerError: mock(() => {}),
     onInputAccepted: (result) => {
       ack = result;
@@ -231,10 +233,10 @@ test("direct input to an ordinary conversation still starts a turn", async () =>
   });
 
   await waitFor(
-    () => processIncomingMessage.mock.calls.length > 0,
+    () => processQueuedTurn.mock.calls.length > 0,
     "ordinary input did not start a turn",
   );
-  expect(ack?.accepted).toBe(true);
+  expect(ack).toEqual({ accepted: true, disposition: "queued" });
 });
 
 test("queued input to a hidden conversation is dropped before the turn starts", async () => {

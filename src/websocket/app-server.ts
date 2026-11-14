@@ -187,13 +187,25 @@ function terminateSocket(socket: WebSocket | null): void {
   socket.terminate();
 }
 
-function rejectUpgrade(
+/**
+ * Reject a WebSocket upgrade with a JSON error body so downstream clients can
+ * report why the connection failed instead of only the HTTP status.
+ */
+export function rejectUpgrade(
   socket: Duplex,
   statusCode: number,
   message: string,
 ): void {
+  const payload = JSON.stringify({ error: message });
   socket.end(
-    `HTTP/1.1 ${statusCode} ${message}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+    [
+      `HTTP/1.1 ${statusCode} ${message}`,
+      "Connection: close",
+      "Content-Type: application/json",
+      `Content-Length: ${Buffer.byteLength(payload)}`,
+      "",
+      payload,
+    ].join("\r\n"),
   );
 }
 

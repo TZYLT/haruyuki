@@ -23,6 +23,7 @@ import { prepareToolExecutionContextForScope } from "@/tools/toolset";
 import { shouldEmitRetryNotice } from "@/utils/cloud-api-shutdown";
 import { createStreamAbortRelay } from "@/utils/stream-abort-relay";
 import {
+  clearPendingApprovalBatchIds,
   rememberPendingApprovalBatchIds,
   resolveRecoveryBatchId,
 } from "./approval";
@@ -347,6 +348,8 @@ export async function resolveStaleApprovals(
   try {
     resumeData = await getResumeDataImpl(agent, requestedConversationId, {
       includeMessageHistory: false,
+      // Recovery must see a failed read rather than an empty pending set.
+      throwOnReadError: true,
     });
   } catch (err) {
     assertCurrentTurnLease();
@@ -359,6 +362,34 @@ export async function resolveStaleApprovals(
 
   let pendingApprovals = resumeData.pendingApprovals || [];
   if (pendingApprovals.length === 0) return null;
+
+  // Another client may resolve these calls while we prepare or send the
+  // denial; re-read the server and keep only the calls still pending. A failed
+  // read throws — it must never look like "nothing is pending", which would
+  // silently drop a denial this turn still owes the backend.
+  const filterStillPending = async <T extends { toolCallId: string }>(
+    approvals: T[],
+  ): Promise<T[]> => {
+    let fresh: Awaited<ReturnType<typeof getResumeDataFromBackend>> | null;
+    try {
+      fresh = await getResumeDataImpl(agent, requestedConversationId, {
+        includeMessageHistory: false,
+        // Recovery must see a failed read rather than an empty pending set.
+        throwOnReadError: true,
+      });
+    } catch (err) {
+      assertCurrentTurnLease();
+      if (isBackendNotFoundError(err)) return [];
+      throw err;
+    }
+    assertCurrentTurnLease();
+    const stillPendingIds = new Set(
+      (fresh?.pendingApprovals ?? []).map((approval) => approval.toolCallId),
+    );
+    return approvals.filter((approval) =>
+      stillPendingIds.has(approval.toolCallId),
+    );
+  };
 
   const recoveryConversationId = runtime.conversationId;
   const recoveryWorkingDirectory =
@@ -395,6 +426,7 @@ export async function resolveStaleApprovals(
   runtime.currentLoadedTools =
     preparedToolContext.preparedToolContext.loadedToolNames;
 
+  pendingApprovals = await filterStillPending(pendingApprovals);
   while (pendingApprovals.length > 0) {
     assertCurrentTurnLease();
     const recoveryBatchId = resolveRecoveryBatchId(runtime, pendingApprovals);
@@ -466,8 +498,21 @@ export async function resolveStaleApprovals(
         runtime,
         turnLease,
         { allowApprovalRecovery: false },
-      );
+      ).catch(async (sendError: unknown) => {
+        // If the server rejected the denial because nothing is pending
+        // anymore, recovery is done; otherwise surface the original error.
+        assertCurrentTurnLease();
+        // A failed re-read cannot prove these calls were resolved, so only an
+        // explicit empty pending list ends recovery here.
+        const stillPending = await filterStillPending(pendingApprovals).catch(
+          () => null,
+        );
+        assertCurrentTurnLease();
+        if (stillPending !== null && stillPending.length === 0) return null;
+        throw sendError;
+      });
       assertCurrentTurnLease();
+      if (recoverySendResult === null) return null;
       if (recoverySendResult.kind !== "stream") {
         throw new Error(
           "Approval recovery send resolved without a continuation stream",
@@ -494,9 +539,15 @@ export async function resolveStaleApprovals(
         throw new Error("Pre-stream approval recovery drain ended with error");
       }
       if (drainResult.stopReason !== "requires_approval") {
+        // Recovery is done; its batch mappings must not outlive the round.
+        clearPendingApprovalBatchIds(runtime, pendingApprovals);
         return drainResult;
       }
-      pendingApprovals = drainResult.approvals || [];
+      const nextApprovals = drainResult.approvals || [];
+      // This round is resolved; clear its mapping so the next round's fresh
+      // tool calls take the empty-map fast path instead of looking ambiguous.
+      clearPendingApprovalBatchIds(runtime, pendingApprovals);
+      pendingApprovals = nextApprovals;
     } finally {
       runtime.turnLifecycle.setExecutingToolCallIds(turnLease, []);
     }

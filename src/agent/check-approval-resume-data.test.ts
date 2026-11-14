@@ -741,4 +741,52 @@ describe("getResumeData", () => {
     expect(resume.pendingApprovals[0]?.toolName).toBe("ApplyPatch");
     expect(resume.pendingApproval?.toolCallId).toBe("call-latest");
   });
+
+  test("throwOnReadError re-throws a non-404 read failure instead of reporting no pending", async () => {
+    installBackend({
+      retrieveConversation: mock(async () => {
+        throw new Error("resume read failed");
+      }),
+      listConversationMessages: mock(async () => ({
+        getPaginatedItems: () => [],
+      })),
+      listAgentMessages: mock(async () => ({ getPaginatedItems: () => [] })),
+    });
+
+    await expect(
+      getResumeDataFromBackend(makeAgent(), "conv-read-error", {
+        includeMessageHistory: false,
+        throwOnReadError: true,
+      }),
+    ).rejects.toThrow("resume read failed");
+  });
+
+  test("a non-404 read failure without throwOnReadError keeps the empty interactive fallback", async () => {
+    installBackend({
+      retrieveConversation: mock(async () => {
+        throw new Error("resume read failed");
+      }),
+      listConversationMessages: mock(async () => ({
+        getPaginatedItems: () => [],
+      })),
+      listAgentMessages: mock(async () => ({ getPaginatedItems: () => [] })),
+    });
+    const consoleError = mock(() => {});
+    const originalConsoleError = console.error;
+    console.error = consoleError;
+
+    try {
+      const resume = await getResumeDataFromBackend(
+        makeAgent(),
+        "conv-read-error",
+        { includeMessageHistory: false },
+      );
+
+      expect(resume.pendingApprovals).toEqual([]);
+      expect(resume.pendingApproval).toBeNull();
+      expect(consoleError).toHaveBeenCalledTimes(1);
+    } finally {
+      console.error = originalConsoleError;
+    }
+  });
 });

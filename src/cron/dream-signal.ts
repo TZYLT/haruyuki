@@ -42,10 +42,11 @@
  * mints its own occurrence when it actually starts. Nothing here consumes a
  * task cursor.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ResolvedDreamSettings } from "@/dream-settings";
 import { appHomePath } from "@/utils/app-paths";
+import { renameSyncWithRetry } from "@/utils/rename-sync-with-retry";
 import type {
   DueOccurrence,
   ScheduleTaskV2,
@@ -445,7 +446,7 @@ function writeSignalFile(file: DreamSignalFile): void {
     writeFileSync(temp, JSON.stringify(file, null, 2));
     // Rename is atomic on both NTFS and POSIX, so a reader never sees a partial
     // state file while a run advances its counters.
-    renameSync(temp, path);
+    renameSyncWithRetry(temp, path);
   } catch {
     // The signal is advisory: a read-only harness home must not crash a tick.
   }

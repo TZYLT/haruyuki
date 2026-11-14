@@ -101,8 +101,9 @@ describe("buildListenerTurnUsageRecord", () => {
     expect(record.cacheWrite).toBe(50);
     expect(record.completion).toBe(500);
     expect(record.reasoning).toBe(100);
-    // The local path never reports `step_count` chunks; the per-drain count is the
-    // honest one, and the record must not claim zero steps for a one-request turn.
+    // The local path now reports one `step_count` per completed step; this record
+    // is built from a drain-level count, so it must not claim zero steps for a
+    // one-request turn.
     expect(record.steps).toBe(2);
     expect(record.wallMs).toBe(2_000);
     expect(record.apiMs).toBe(1_500);

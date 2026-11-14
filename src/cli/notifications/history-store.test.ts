@@ -206,4 +206,22 @@ describe("the message history", () => {
     const onDisk = await readFile(path, "utf8");
     expect(onDisk).not.toContain("stale");
   });
+
+  test("a prune write that fails keeps the pruned answer and the file", async () => {
+    const path = messageHistoryPath();
+    const now = new Date(BASE + 60 * 60 * 1_000);
+    const original = `${JSON.stringify(
+      entry(now.getTime() - 40 * 24 * 60 * 60 * 1_000, "stale"),
+    )}\n${JSON.stringify(entry(BASE, "fresh"))}\n`;
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, original, "utf8");
+    // The rewrite publishes through a temp sibling; a directory there fails
+    // that write, and the fallback no longer overwrites the live file.
+    await mkdir(`${path}.tmp`, { recursive: true });
+
+    const read = await readMessageHistory({ now });
+
+    expect(read.map((item) => item.text)).toEqual(["fresh"]);
+    expect(await readFile(path, "utf8")).toBe(original);
+  });
 });

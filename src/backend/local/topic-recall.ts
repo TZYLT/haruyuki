@@ -40,9 +40,9 @@ import {
   LOCAL_TRANSCRIPT_MESSAGE_FORMAT,
   localTranscriptRowsResult,
   readJsonFileOrUndefined,
-  readJsonlFileTolerant,
   transcriptMessagesPath,
 } from "./local-transcript";
+import { readJsonlFileTolerant } from "./local-transcript-read";
 import type { LocalTranscriptTopicEntry } from "./local-transcript-topic-entry";
 import {
   isLocalTranscriptTopicEntry,

@@ -1,16 +1,11 @@
-import {
-  appendFile,
-  mkdir,
-  readFile,
-  rename,
-  writeFile,
-} from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   APP_SUBDIRS,
   type AppHomePathOptions,
   appHomePath,
 } from "@/utils/app-paths";
+import { renameAsyncWithRetry } from "@/utils/rename-sync-with-retry";
 
 /**
  * The shell's message history: what the toast band told the user, and when.
@@ -201,12 +196,7 @@ async function rewriteMessageHistory(
   const body = kept.map((entry) => `${JSON.stringify(entry)}\n`).join("");
   const tempPath = `${path}.tmp`;
   await writeFile(tempPath, body, "utf8");
-  try {
-    await rename(tempPath, path);
-  } catch {
-    // Windows refuses to rename over an existing file; write it directly.
-    await writeFile(path, body, "utf8");
-  }
+  await renameAsyncWithRetry(tempPath, path);
 }
 
 export interface ReadMessageHistoryOptions {

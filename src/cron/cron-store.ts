@@ -24,13 +24,13 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { appHomeRoot } from "@/utils/app-paths";
+import { renameSyncWithRetry } from "@/utils/rename-sync-with-retry";
 import { withLock } from "./cron-lock";
 import {
   type CronRunReason,
@@ -386,7 +386,7 @@ function writeScheduleFileUnchecked(data: ScheduleFileData): void {
       tmp,
       JSON.stringify({ ...data, version: SCHEDULE_FILE_VERSION }, null, 2),
     );
-    renameSync(tmp, path);
+    renameSyncWithRetry(tmp, path);
     fsyncParentDirectory(dir);
   } finally {
     try {
@@ -530,7 +530,7 @@ function backUpLegacyFile(snapshot: LegacyFileSnapshot): string {
     if (readFileSync(tmp, "utf-8") !== snapshot.text) {
       throw new Error("the backup copy does not match the source bytes");
     }
-    renameSync(tmp, backupPath);
+    renameSyncWithRetry(tmp, backupPath);
     fsyncParentDirectory(getHaruyukiDir());
   } catch (error) {
     throw new ScheduleStoreMigrationError(

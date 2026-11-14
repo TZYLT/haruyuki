@@ -76,7 +76,8 @@ export function buildListenerTurnUsageRecord(
     cacheWrite: usage.cache_write_tokens ?? 0,
     completion: usage.completion_tokens ?? 0,
     reasoning: usage.reasoning_tokens ?? 0,
-    // The local path never sends `step_count` chunks, so reported requests are the
+    // The local path reports one `step_count` per completed provider step, but a
+    // stream can end before its final chunk lands; the session's own count is the
     // floor — the same rule `SessionStats.getSnapshot` applies to its own answer.
     steps: Math.max(usage.step_count ?? 0, snapshot?.usageSteps ?? 0),
     wallMs: Math.max(0, Math.round(input.wallMs)),

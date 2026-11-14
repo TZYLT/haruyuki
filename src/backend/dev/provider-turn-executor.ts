@@ -363,7 +363,7 @@ function createUsageStatisticsChunk(
   usage: Usage | undefined,
   contextTokensEstimate?: number,
   contextComposition?: UsageContextBreakdown,
-): LettaStreamingResponse | undefined {
+): LettaStreamingResponse {
   const promptTokens = usage?.input;
   const completionTokens = usage?.output;
   const totalTokens = usage?.totalTokens;
@@ -376,20 +376,12 @@ function createUsageStatisticsChunk(
   // providers bill separately, so they are forwarded rather than collapsed:
   // the usage ledger stores them, and the Usage detail screen shows the split.
   const cost = usage?.cost;
-  if (
-    promptTokens === undefined &&
-    completionTokens === undefined &&
-    totalTokens === undefined &&
-    cachedInputTokens === undefined &&
-    cacheWriteTokens === undefined &&
-    reasoningTokens === undefined &&
-    contextTokens === undefined &&
-    cost === undefined
-  ) {
-    return undefined;
-  }
   return {
     message_type: "usage_statistics",
+    // Exactly one step is reported per completed provider step: the `done`
+    // handler yields this chunk once, so a provider that reports no token
+    // usage still counts as a step instead of disappearing from the tally.
+    step_count: 1,
     ...(promptTokens !== undefined ? { prompt_tokens: promptTokens } : {}),
     ...(completionTokens !== undefined
       ? { completion_tokens: completionTokens }
@@ -593,15 +585,12 @@ function createProviderLettaStream(
 
           if (part.type === "done") {
             if (!sawUsageStatistics) {
-              const usageChunk = createUsageStatisticsChunk(
+              sawUsageStatistics = true;
+              yield createUsageStatisticsChunk(
                 part.message.usage,
                 contextTokensEstimate,
                 contextComposition,
               );
-              if (usageChunk) {
-                sawUsageStatistics = true;
-                yield usageChunk;
-              }
             }
             pendingStopReason = {
               message_type: "stop_reason",

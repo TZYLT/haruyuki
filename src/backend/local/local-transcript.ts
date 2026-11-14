@@ -19,6 +19,7 @@ import { isRecord } from "@/utils/type-guards";
 import type { LocalCompactionStats } from "./compaction";
 import type { LocalMessage } from "./local-message";
 import { removeOrphanLocalToolResults } from "./local-message-projection";
+import { localTranscriptTailByteBudget } from "./local-transcript-read";
 import type {
   LocalTranscriptEntryBase,
   LocalTranscriptTopicEntry,
@@ -30,6 +31,9 @@ export const LOCAL_TRANSCRIPT_SCHEMA_VERSION = 2;
 export const LOCAL_TRANSCRIPT_LEGACY_MESSAGE_FORMAT = "pi-ai-message-jsonl";
 export const LOCAL_TRANSCRIPT_MESSAGE_FORMAT = "pi-session-entry-jsonl";
 export const LOCAL_TRANSCRIPT_PROVIDER_STACK = "pi-ai";
+
+/** Opening window for a bounded tail read; the budget may be larger. */
+const LOCAL_TRANSCRIPT_MIN_TAIL_BYTES = 64 * 1024;
 
 type LocalTranscriptSchemaVersion =
   | typeof LOCAL_TRANSCRIPT_SCHEMA_VERSION
@@ -361,14 +365,6 @@ export function readJsonFile<T>(path: string): T | undefined {
   return JSON.parse(readFileSync(path, "utf8")) as T;
 }
 
-export function readJsonlFile<T>(path: string): T[] {
-  if (!existsSync(path)) return [];
-  return readFileSync(path, "utf8")
-    .split("\n")
-    .filter((line) => line.trim().length > 0)
-    .map((line) => JSON.parse(line) as T);
-}
-
 /**
  * {@link readJsonFile}, with a damaged file reading as absent instead of throwing.
  *
@@ -387,35 +383,20 @@ export function readJsonFileOrUndefined<T>(path: string): T | undefined {
   }
 }
 
-/**
- * {@link readJsonlFile}, skipping the lines JSON cannot parse.
- *
- * An interrupted append leaves one partial final line, and the strict reader
- * turns that into "this transcript holds no messages at all". Everything before
- * the damaged line is intact, so the damage stays on the line it happened on.
- */
-export function readJsonlFileTolerant<T>(path: string): T[] {
-  if (!existsSync(path)) return [];
-  const items: T[] = [];
-  for (const line of readFileSync(path, "utf8").split("\n")) {
-    if (line.trim().length === 0) continue;
-    try {
-      items.push(JSON.parse(line) as T);
-    } catch {
-      // One damaged line; the rest of the file is still readable.
-    }
-  }
-  return items;
-}
-
 export function readJsonlFileSuffix<T>(
   path: string,
   maxBytes: number,
-): { items: T[]; reachedStart: boolean; startOffset: number } {
+): {
+  items: T[];
+  reachedStart: boolean;
+  startOffset: number;
+  bytesRead: number;
+} {
   if (!existsSync(path))
-    return { items: [], reachedStart: true, startOffset: 0 };
+    return { items: [], reachedStart: true, startOffset: 0, bytesRead: 0 };
   const size = statSync(path).size;
-  if (size === 0) return { items: [], reachedStart: true, startOffset: 0 };
+  if (size === 0)
+    return { items: [], reachedStart: true, startOffset: 0, bytesRead: 0 };
 
   const bytesToRead = Math.min(size, Math.max(1, maxBytes));
   const start = size - bytesToRead;
@@ -442,6 +423,7 @@ export function readJsonlFileSuffix<T>(
       .filter((line) => line.trim().length > 0)
       .map((line) => JSON.parse(line) as T),
     reachedStart,
+    bytesRead: bytesToRead,
     startOffset: reachedStart
       ? 0
       : firstNewlineByte >= 0
@@ -689,16 +671,36 @@ export function localTranscriptTailMessages(
   return { transcript, messages };
 }
 
+/** What an empty `in_context_message_ids` list means for a tail read. */
+export type LocalTranscriptTailEmptyListMode =
+  | "window-rows"
+  | "newest-messages";
+
+export interface LocalTranscriptTailReadOptions {
+  /** Byte ceiling for the window; defaults to the context-window budget. */
+  maxTailBytes?: number;
+  /** Model context window in tokens (the budget is eight bytes per token). */
+  contextWindowLimit?: number;
+  /**
+   * `window-rows` (the default) keeps the rows the suffix parsed;
+   * `newest-messages` keeps the newest `minMessages` rows and reports those ids
+   * as in context.
+   */
+  emptyListMode?: LocalTranscriptTailEmptyListMode;
+}
+
 /**
  * Read the smallest messages.jsonl suffix that holds every in-context id (or
  * `minMessages` messages when there is no in-context list), starting at a
- * 64 KB window. Compacted-away rows older than the oldest in-context row stay
- * unread, so a compacted conversation never re-reads its whole history.
+ * 64 KB window and bounded by `maxTailBytes`. Compacted-away rows older than
+ * the oldest in-context row stay unread, so a compacted conversation never
+ * re-reads its whole history — and a stale in-context list larger than the
+ * budget stops there instead of growing to the whole file.
  *
  * `liveInContextIds` is the in-context list minus ids the returned messages
- * lack: ids with no row once the whole file was scanned (an in-flight
- * assistant id left by a killed process) and orphan tool results the repair
- * dropped. The returned window covers every live id.
+ * lack: ids with no row once the window stopped (an in-flight assistant id left
+ * by a killed process) and orphan tool results the repair dropped. The returned
+ * window covers every live id.
  */
 export function readLocalTranscriptTailWindow(
   messagesPath: string,
@@ -707,17 +709,25 @@ export function readLocalTranscriptTailWindow(
   minMessages: number,
   storageDir: string,
   conversationDir: string,
+  options: LocalTranscriptTailReadOptions = {},
 ): LocalTranscriptTailReadResult & {
   reachedStart: boolean;
   headBytes: number;
+  bytesRead: number;
   liveInContextIds: string[];
+  emptyListMode: LocalTranscriptTailEmptyListMode | null;
 } {
-  const targetCount =
-    activeMessageIds.length > 0 ? activeMessageIds.length : minMessages;
-  let maxBytes = 64 * 1024;
+  const emptyList = activeMessageIds.length === 0;
+  const emptyListMode = options.emptyListMode ?? "window-rows";
+  const targetCount = emptyList ? minMessages : activeMessageIds.length;
+  const byteBudget = localTranscriptTailByteBudget(
+    options.contextWindowLimit,
+    options.maxTailBytes,
+  );
+  let maxBytes = LOCAL_TRANSCRIPT_MIN_TAIL_BYTES;
   for (;;) {
     const tail = readJsonlFileSuffix<unknown>(messagesPath, maxBytes);
-    const result = localTranscriptTailMessages(
+    let result = localTranscriptTailMessages(
       tail.items,
       messageFormat,
       activeMessageIds,
@@ -725,21 +735,43 @@ export function readLocalTranscriptTailWindow(
       conversationDir,
     );
     const found = result.transcript.messages.length;
-    if (found >= targetCount || tail.reachedStart) {
+    if (found >= targetCount || tail.reachedStart || maxBytes >= byteBudget) {
+      // `newest-messages` bounds an empty list to the newest resident rows and
+      // makes them the in-context list; the default leaves the list alone.
+      const inContext =
+        emptyList && emptyListMode === "newest-messages"
+          ? result.messages.slice(-minMessages).map((message) => message.id)
+          : activeMessageIds;
+      if (emptyList && emptyListMode === "newest-messages") {
+        result = localTranscriptTailMessages(
+          tail.items,
+          messageFormat,
+          inContext,
+          storageDir,
+          conversationDir,
+        );
+      }
       const returnedIds = new Set(result.messages.map((message) => message.id));
       return {
         ...result,
         reachedStart: tail.reachedStart,
+        bytesRead: tail.bytesRead,
         // Everything before the first parsed row, including the partial line
         // the suffix skipped.
         headBytes: tail.startOffset,
-        liveInContextIds: activeMessageIds.filter((id) => returnedIds.has(id)),
+        liveInContextIds: inContext.filter((id) => returnedIds.has(id)),
+        emptyListMode: emptyList ? emptyListMode : null,
       };
     }
-    // Grow toward the window the rows found so far imply (at least double).
-    maxBytes = Math.max(
-      maxBytes * 2,
-      found > 0 ? Math.ceil((maxBytes / found) * targetCount * 1.25) : 0,
+    // Grow toward the window the rows found so far imply (at least double),
+    // never past the budget: a window that has not reached the file start stays
+    // partial rather than falling back to reading the whole file.
+    maxBytes = Math.min(
+      byteBudget,
+      Math.max(
+        maxBytes * 2,
+        found > 0 ? Math.ceil((maxBytes / found) * targetCount * 1.25) : 0,
+      ),
     );
   }
 }

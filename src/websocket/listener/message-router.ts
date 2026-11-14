@@ -68,11 +68,7 @@ import {
 } from "./protocol-inbound";
 import { summarizeV2Command } from "./protocol-logging";
 import { emitDeviceStatusUpdate } from "./protocol-outbound";
-import {
-  scheduleQueuePump,
-  shouldProcessInboundMessageDirectly,
-  shouldQueueInboundMessage,
-} from "./queue";
+import { scheduleQueuePump, shouldQueueInboundMessage } from "./queue";
 import { emitLoopErrorNotice } from "./recoverable-notices";
 import { getActiveRuntime, safeEmitWsEvent } from "./runtime";
 import { validateResponseFormat } from "./structured-output";
@@ -528,12 +524,6 @@ export function createListenerMessageHandler(
           );
           if (acceptedDisposition) {
             acknowledgeInput(true, undefined, acceptedDisposition);
-            return;
-          }
-          if (
-            shouldProcessInboundMessageDirectly(scopedRuntime, stampedIncoming)
-          ) {
-            processIncomingMessageDirectly(stampedIncoming);
             return;
           }
 

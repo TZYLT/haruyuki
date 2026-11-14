@@ -7,6 +7,7 @@ import {
   resolvePendingApprovalResolver,
 } from "./approval";
 import {
+  getOrCreateProcessTransport,
   markListenerConnectionInitialized,
   openListenerConnection,
   subscribeListenerConnection,
@@ -17,7 +18,6 @@ import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { dispatchInboundMessageWhenReady } from "./inbound-dispatch";
 import { createRuntime } from "./lifecycle";
 import { getOrCreateConversationPermissionModeStateRef } from "./permission-mode";
-import { shouldProcessInboundMessageDirectly } from "./queue";
 import {
   evictConversationRuntimeIfIdle,
   getConversationRuntime,
@@ -69,7 +69,7 @@ afterEach(() => {
   setActiveRuntime(null);
 });
 
-test("direct App Server turn follows a subscribed client after origin disconnect", async () => {
+test("queued App Server turn follows a subscribed client after origin disconnect", async () => {
   const listener = createRuntime();
   setActiveRuntime(listener);
   const socketA = new MockSocket();
@@ -129,8 +129,9 @@ test("direct App Server turn follows a subscribed client after origin disconnect
     },
     socket: socketA as never,
     options: makeOptions("client-a"),
-    processQueuedTurn: mock(async () => {}),
-    processIncomingMessage: mock(async (_incoming, turnTransport) => {
+    processIncomingMessage: mock(async () => {}),
+    processQueuedTurn: mock(async () => {
+      const turnTransport = getOrCreateProcessTransport(listener);
       runtime.activeConnectionId = "client-a";
       const turnLease = runtime.turnLifecycle.begin({
         origin: "message",
@@ -224,7 +225,7 @@ test("direct App Server turn follows a subscribed client after origin disconnect
   expect(sendApprovalContinuation).toHaveBeenCalledTimes(1);
 });
 
-test("direct remote turn follows the replacement WS pair after reconnect", async () => {
+test("queued remote turn follows the replacement WS pair after reconnect", async () => {
   const listener = createRuntime();
   setActiveRuntime(listener);
   const originalControl = new MockSocket();
@@ -275,8 +276,9 @@ test("direct remote turn follows the replacement WS pair after reconnect", async
     },
     socket: originalControl as never,
     options: makeOptions("relay"),
-    processQueuedTurn: mock(async () => {}),
-    processIncomingMessage: mock(async (_incoming, turnTransport) => {
+    processIncomingMessage: mock(async () => {}),
+    processQueuedTurn: mock(async () => {
+      const turnTransport = getOrCreateProcessTransport(listener);
       runtime.activeConnectionId = "relay";
       const turnLease = runtime.turnLifecycle.begin({
         origin: "message",
@@ -384,7 +386,7 @@ test("direct remote turn follows the replacement WS pair after reconnect", async
   expect(sendApprovalContinuation).toHaveBeenCalledTimes(1);
 });
 
-test("direct turn dispatched during previous turn cleanup keeps reporting its loop status", async () => {
+test("queued turn dispatched during previous turn cleanup keeps reporting its loop status", async () => {
   const listener = createRuntime();
   setActiveRuntime(listener);
   const socket = new MockSocket();
@@ -422,8 +424,8 @@ test("direct turn dispatched during previous turn cleanup keeps reporting its lo
     },
     socket: socket as never,
     options: makeOptions("sdk"),
-    processQueuedTurn: mock(async () => {}),
-    processIncomingMessage: mock(async () => {
+    processIncomingMessage: mock(async () => {}),
+    processQueuedTurn: mock(async () => {
       const lease = runtime.turnLifecycle.begin({
         origin: "message",
         workingDirectory: process.cwd(),
@@ -437,8 +439,8 @@ test("direct turn dispatched during previous turn cleanup keeps reporting its lo
   });
   await waitFor(() => turnAFinished, "turn A did not finish");
 
-  // Turn B arrives while A is still in cleanup. The router resolves the same
-  // runtime and, because the lifecycle is idle, routes it directly.
+  // Turn B arrives while A is still in cleanup. The lifecycle is idle, but A's
+  // queue pump is still active, so B waits for A's cleanup.
   const scopedRuntime = getOrCreateScopedRuntime(
     listener,
     scope.agent_id,
@@ -452,9 +454,7 @@ test("direct turn dispatched during previous turn cleanup keeps reporting its lo
     conversationId: scope.conversation_id,
     messages: [{ role: "user" as const, content: "printf MARKER" }],
   };
-  expect(shouldProcessInboundMessageDirectly(scopedRuntime, incomingB)).toBe(
-    true,
-  );
+  expect(scopedRuntime.turnLifecycle.kind).toBe("idle");
 
   const approval = {
     toolCallId: "exec-marker",
@@ -483,9 +483,12 @@ test("direct turn dispatched during previous turn cleanup keeps reporting its lo
     incoming: incomingB,
     socket: socket as never,
     options: makeOptions("sdk"),
-    processQueuedTurn: mock(async () => {}),
-    processIncomingMessage: mock(
-      async (_incoming, turnTransport, turnRuntime) => {
+    processIncomingMessage: mock(async () => {}),
+    processQueuedTurn: mock(
+      // Match the queued turn processor's scope and process transport.
+      async () => {
+        const turnTransport = getOrCreateProcessTransport(listener);
+        const turnRuntime = scopedRuntime;
         const turnLease = turnRuntime.turnLifecycle.begin({
           origin: "message",
           workingDirectory: process.cwd(),
@@ -570,4 +573,57 @@ test("direct turn dispatched during previous turn cleanup keeps reporting its lo
 
   releaseTool();
   await runtime.messageQueue;
+});
+
+test("a content input is acknowledged as queued and never dispatched directly", async () => {
+  const listener = createRuntime();
+  setActiveRuntime(listener);
+  const socket = new MockSocket();
+  openListenerConnection({
+    runtime: listener,
+    connectionId: "sdk",
+    writer: socket as never,
+    options: makeOptions("sdk"),
+  });
+  markListenerConnectionInitialized(listener, "sdk");
+  const scope = { agent_id: "agent-1", conversation_id: "conversation-1" };
+  subscribeListenerConnection(listener, "sdk", scope);
+  const runtime = getOrCreateScopedRuntime(
+    listener,
+    scope.agent_id,
+    scope.conversation_id,
+  );
+  const processIncomingMessage = mock(async () => {});
+  const processQueuedTurn = mock(async () => {});
+  const acknowledgements: Array<{
+    accepted: boolean;
+    disposition?: "started" | "queued";
+  }> = [];
+
+  dispatchInboundMessageWhenReady({
+    listener,
+    runtime,
+    incoming: {
+      type: "message",
+      connectionId: "sdk",
+      agentId: scope.agent_id,
+      conversationId: scope.conversation_id,
+      messages: [{ role: "user", content: "queue me" }],
+    },
+    socket: socket as never,
+    options: makeOptions("sdk"),
+    processQueuedTurn,
+    processIncomingMessage,
+    trackListenerError: mock(() => {}),
+    onInputAccepted: (result) => acknowledgements.push(result),
+  });
+  await waitFor(
+    () => processQueuedTurn.mock.calls.length === 1,
+    "queued input was not drained",
+  );
+
+  expect(acknowledgements).toEqual([{ accepted: true, disposition: "queued" }]);
+  expect(processIncomingMessage).not.toHaveBeenCalled();
+  expect(processQueuedTurn).toHaveBeenCalledTimes(1);
+  expect(runtime.queueRuntime.length).toBe(0);
 });

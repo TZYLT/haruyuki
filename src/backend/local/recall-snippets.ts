@@ -2,10 +2,10 @@ import type { EmbeddingParentLineSpan } from "./embedding-format";
 import {
   type LocalTranscriptManifest,
   readJsonFileOrUndefined,
-  readJsonlFileTolerant,
   transcriptManifestPath,
   transcriptMessagesPath,
 } from "./local-transcript";
+import { readJsonlFileTolerant } from "./local-transcript-read";
 import { type RecallMessageText, recallMessageTexts } from "./recall-index";
 import { transcriptFormat } from "./transcript-search";
 

@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -120,6 +128,42 @@ describe("Shell Launchers", () => {
       if (originalPlatform) {
         Object.defineProperty(process, "platform", originalPlatform);
       }
+    }
+  });
+
+  test("selects pwsh through an MSIX app execution alias", () => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(
+      process,
+      "platform",
+    );
+    const root = mkdtempSync(join(tmpdir(), "haruyuki-msix-alias-"));
+    const windowsApps = join(root, "WindowsApps");
+    const aliasTarget = join(root, "alias-target");
+    const alias = join(windowsApps, "pwsh.exe");
+    try {
+      // An MSIX app execution alias is a reparse point. Modelled here as a
+      // junction whose target has gone away: `existsSync` (stat) reports false
+      // even though the entry itself is still there to launch.
+      mkdirSync(windowsApps);
+      mkdirSync(aliasTarget);
+      symlinkSync(aliasTarget, alias, "junction");
+      rmSync(aliasTarget, { recursive: true });
+      Object.defineProperty(process, "platform", { value: "win32" });
+
+      expect(existsSync(alias)).toBe(false);
+      expect(() => lstatSync(alias)).not.toThrow();
+      expect(
+        selectAvailableShellLauncher(buildShellLaunchers("echo test"), {
+          PATH: windowsApps,
+          PATHEXT: ".exe",
+        })?.[0],
+      ).toBe(alias);
+    } finally {
+      if (originalPlatform) {
+        Object.defineProperty(process, "platform", originalPlatform);
+      }
+      rmSync(alias, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

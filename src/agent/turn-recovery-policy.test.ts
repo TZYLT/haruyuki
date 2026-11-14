@@ -670,6 +670,61 @@ describe("rebuildInputWithFreshDenials", () => {
     expect(result[1]?.type).toBe("message");
   });
 
+  test("preserves local results and denies only the pending call without one", () => {
+    const localSuccess = {
+      type: "tool" as const,
+      tool_call_id: "call-local",
+      tool_return: "done",
+      status: "success" as const,
+    };
+    const resolvedElsewhere = {
+      type: "tool" as const,
+      tool_call_id: "call-gone",
+      tool_return: "stale",
+      status: "error" as const,
+    };
+    const input = [
+      {
+        type: "approval" as const,
+        approvals: [localSuccess, resolvedElsewhere],
+        otid: "approval-old",
+      },
+      userMsg,
+    ];
+
+    const result = rebuildInputWithFreshDenials(
+      input,
+      [
+        { toolCallId: "call-local", toolName: "Read", toolArgs: "{}" },
+        { toolCallId: "call-pending", toolName: "Read", toolArgs: "{}" },
+      ],
+      "denied",
+    );
+
+    expect(result).toHaveLength(2);
+    expect(result[1]).toMatchObject(userMsg);
+    const rebuilt = result[0];
+    if (rebuilt?.type !== "approval") {
+      throw new Error("Expected a rebuilt approval payload");
+    }
+    // The recorded local result survives untouched: approval resync keys on its
+    // `tool_call_id`, and a fresh denial would report the wrong outcome.
+    expect(rebuilt.approvals?.[0]).toBe(localSuccess);
+    expect(rebuilt.approvals?.[1]).toEqual({
+      type: "approval",
+      tool_call_id: "call-pending",
+      approve: false,
+      reason: "denied",
+    });
+    expect(rebuilt.approvals).toHaveLength(2);
+    // A call the server no longer reports pending is dropped, not replayed.
+    expect(rebuilt.approvals?.map((entry) => entry.tool_call_id)).not.toContain(
+      "call-gone",
+    );
+    // The rebuilt payload keeps the `otid` key shape approval resync relies on.
+    expect(rebuilt.otid).toEqual(expect.any(String));
+  });
+
   test("no server approvals → strips only", () => {
     const input = [
       { type: "approval" as const, approvals: [] as never[] },

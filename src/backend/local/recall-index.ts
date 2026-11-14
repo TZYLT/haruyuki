@@ -11,10 +11,10 @@ import type { LocalMessage } from "./local-message";
 import {
   type LocalTranscriptManifest,
   readJsonFileOrUndefined,
-  readJsonlFileTolerant,
   transcriptManifestPath,
   transcriptMessagesPath,
 } from "./local-transcript";
+import { readJsonlFileTolerant } from "./local-transcript-read";
 import type {
   RankableSearchRecord,
   SearchStopSignal,

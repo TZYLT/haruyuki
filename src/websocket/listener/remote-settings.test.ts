@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readdir,
@@ -577,4 +578,48 @@ describe("remote settings cwd repair", () => {
       "conversation:b": liveDirectory,
     });
   });
+
+  test.skipIf(process.platform !== "win32")(
+    "a failed publish leaves the settings file and the retry loop intact",
+    async () => {
+      tempRoot = await mkdtemp(path.join(tmpdir(), "letta-remote-settings-"));
+      useHome(path.join(tempRoot, "home"));
+      const settingsPath = getRemoteSettingsPath();
+      const keptDirectory = path.join(tempRoot, "kept");
+      await mkdir(path.dirname(settingsPath), { recursive: true });
+      await mkdir(keptDirectory);
+      const original = JSON.stringify({
+        cwdMap: { "conversation:kept": keptDirectory },
+      });
+      await writeFile(settingsPath, original);
+      // Windows refuses a rename over a read-only file, so the retry budget is
+      // spent on EPERM. The removed fallback would have failed here too.
+      await chmod(settingsPath, 0o444);
+
+      try {
+        resetRemoteSettingsCache();
+        expect(loadRemoteSettings().cwdMap).toEqual({
+          "conversation:kept": keptDirectory,
+        });
+
+        expect(() => saveRemoteSettingsSync({ cwdMap: {} })).not.toThrow();
+
+        expect(await readFile(settingsPath, "utf-8")).toBe(original);
+        expect(
+          (await readdir(path.dirname(settingsPath))).filter((name) =>
+            name.endsWith(".tmp"),
+          ),
+        ).toEqual([]);
+      } finally {
+        await chmod(settingsPath, 0o666);
+      }
+
+      // The queued generation survived the failed publish: the next flush lands
+      // it once the file is writable again, so the listener keeps saving.
+      expect(await flushRemoteSettingsWrites()).toBe(true);
+      expect(JSON.parse(await readFile(settingsPath, "utf-8")).cwdMap).toEqual(
+        {},
+      );
+    },
+  );
 });

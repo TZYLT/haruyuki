@@ -18,12 +18,12 @@ import {
   openListenerConnection,
   subscribeListenerConnection,
 } from "./connection";
+import { createConnectionTurnProcessor } from "./connection-lifecycle";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { dispatchInboundMessageWhenReady } from "./inbound-dispatch";
 import { createRuntime } from "./lifecycle";
 import { enqueueOutboundFrame, OUTBOUND_QUEUE_LIMITS } from "./outbound-wire";
 import { setActiveRuntime } from "./runtime";
-import { handleIncomingMessage } from "./turn";
 
 test.each([
   { backpressure: false, afterTool: false },
@@ -150,10 +150,10 @@ test.each([
             },
           ],
         },
-        processIncomingMessage: handleIncomingMessage,
-        processQueuedTurn: async () => {
-          throw new Error("should start directly");
+        processIncomingMessage: async () => {
+          throw new Error("inbound content must drain through the queue");
         },
+        processQueuedTurn: createConnectionTurnProcessor(listener),
         trackListenerError: (_type, error) => {
           throw error;
         },
@@ -162,6 +162,16 @@ test.each([
         },
       });
       await runtime.messageQueue;
+      // The queued turn starts on the pump, which is chained behind
+      // messageQueue; wait for its send attempt and its terminal idle.
+      const deadline = Date.now() + 20_000;
+      while (
+        Date.now() < deadline &&
+        (request.mock.calls.length === 0 ||
+          runtime.turnLifecycle.kind !== "idle")
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
       socket.bufferedAmount = 0;
       enqueueOutboundFrame(socket, {
         typeLabel: "flush",
@@ -198,7 +208,9 @@ test.each([
           }),
         );
       }
-      const idleIndex = frames.findIndex(
+      // The pump re-emits a boundary snapshot at turn start, so the terminal
+      // idle is the last idle frame, not the first.
+      const idleIndex = frames.findLastIndex(
         (frame) =>
           frame.type === "update_loop_status" &&
           frame.loop_status.status === "WAITING_ON_INPUT",

@@ -489,14 +489,30 @@ export function refreshInputOtidsForNewRequest<
 }
 
 /**
- * Strip stale approval payloads from the message input array and optionally
- * prepend fresh denial results for the actual pending approvals from the server.
+ * Rebuild approvals in server order, preserving matching local results and
+ * denying pending calls without results. Drop stale local approvals.
+ *
+ * The backend keys approval results by `tool_call_id`, so a fresh denial for a
+ * call another surface already answered would report the wrong outcome. Local
+ * results therefore win; only genuinely unanswered pending calls get a denial.
  */
 export function rebuildInputWithFreshDenials(
   currentInput: Array<MessageCreate | ApprovalCreate>,
   serverApprovals: PendingApprovalInfo[],
   denialReason: string,
 ): Array<MessageCreate | ApprovalCreate> {
+  const localResults = new Map<
+    string,
+    NonNullable<ApprovalCreate["approvals"]>[number]
+  >();
+  for (const item of currentInput) {
+    if (item?.type !== "approval") continue;
+    for (const result of item.approvals ?? []) {
+      if (result.tool_call_id) {
+        localResults.set(result.tool_call_id, result);
+      }
+    }
+  }
   const stripped = refreshInputOtidsForNewRequest(
     currentInput.filter((item) => item?.type !== "approval"),
   );
@@ -504,7 +520,9 @@ export function rebuildInputWithFreshDenials(
   if (serverApprovals.length > 0) {
     const denials: ApprovalCreate = {
       type: "approval",
-      approvals: buildFreshDenialApprovals(serverApprovals, denialReason),
+      approvals: buildFreshDenialApprovals(serverApprovals, denialReason).map(
+        (denial) => localResults.get(denial.tool_call_id) ?? denial,
+      ),
       otid: randomUUID(),
     };
     return [denials, ...stripped];

@@ -12,8 +12,8 @@ import {
   LOCAL_TRANSCRIPT_MESSAGE_FORMAT,
   type LocalTranscriptManifest,
   readJsonFileOrUndefined,
-  readJsonlFileTolerant,
 } from "./local-transcript";
+import { readJsonlFileTolerant } from "./local-transcript-read";
 import type { StoredMessage } from "./local-types";
 
 export type LocalTranscriptSearchBody = {

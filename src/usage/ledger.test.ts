@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { emptyUsageCost } from "@/utils/usage-cost";
@@ -283,6 +290,30 @@ describe("readUsageLedger", () => {
     // The prune is lazy but persistent: the next read starts from a clean file.
     const raw = await readFile(path, "utf8");
     expect(raw).not.toContain("2026-01-01T09");
+  });
+
+  test("a prune write that fails keeps the answer, the file and the lock", async () => {
+    const root = await makeTempRoot();
+    const path = join(root, "ledger.jsonl");
+    const oldRecord = recordAt("2026-01-01T09");
+    const freshRecord = recordAt("2026-10-22T09", { prompt: 42 });
+    const original = `${JSON.stringify(oldRecord)}\n${JSON.stringify(freshRecord)}\n`;
+    await writeFile(path, original, "utf8");
+    // The rewrite publishes through a temp sibling; a directory there fails
+    // that write, and the fallback no longer overwrites the live file.
+    await mkdir(`${path}.tmp`, { recursive: true });
+
+    const records = await readUsageLedger({
+      path,
+      now: new Date(2026, 9, 22, 12),
+      retentionDays: 180,
+    });
+
+    expect(records.map((record) => record.prompt)).toEqual([42]);
+    expect(await readFile(path, "utf8")).toBe(original);
+    // A failed publish must not strand the lock or stop the next append.
+    expect(existsSync(`${path}.lock`)).toBe(false);
+    expect(await appendUsageRecord(freshRecord, { path })).toBe(true);
   });
 
   test("keeps a record sitting exactly on the cutoff hour", () => {

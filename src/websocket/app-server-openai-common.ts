@@ -169,7 +169,10 @@ function getPageItems<T>(page: unknown): T[] {
   return [];
 }
 
-const MAX_LISTED_AGENTS = 1000;
+// The backend's list endpoint pages agents; 200 is its maximum single-page
+// size, so asking for more only lets the server truncate silently. The async
+// iterator below still follows every page up to this cap.
+const MAX_LISTED_AGENTS = 200;
 
 async function listAgentEntries(): Promise<AgentModelEntry[]> {
   const page = await getBackend().listAgents({ limit: MAX_LISTED_AGENTS });
