@@ -8,12 +8,40 @@
 > **版本号谱系说明**：本 fork 早期使用 `0.35.0-better` … `0.36.2-better` 命名；分家后**重起为 `0.1.0`**（见 `0.1.0` 条目）。
 > 因此语义化排序上 `0.36.x-better` 早于 `0.1.0`，这是**刻意的重编号**，不是版本回退。
 
-## [未发布]
+## [0.7.0] - 2026-11-16
 
-> 稳定性批次：关停/崩溃后的恢复、审批竞态、Windows 状态写入、搜索内存。版本号在发版时确定。
+> 0.7.0 是 **上下游同步版本**：把下游桌面协议（P-02…P-09 与 N-01）和上游
+> `letta-code` `v0.34.2`→`0.34.56` 里决定回填的能力一次装完，同时收一封**安全批**与
+> **稳定性批**。**不发布 0.6.1**——安全项随本版发出。渠道组（U-15）本版裁掉；
+> Cursor worker 单列 0.7.1。`@earendil-works/pi-ai` 跨大版本升到 **1.5.2**，
+> 模型目录与 provider 适配面按新版本重建。
 
 ### 新增
 
+- **下游协议（app-server v2）**
+  - `context_pending {agent_id, conversation_id, full?}`：返回已登记未应用的冻结前缀差异
+    （9 个顶层字段；`has_pending` 与「未知」分开；`full_diff` 上限 256 KiB）。
+  - `UpdateModelResponseMessage.pending`：模型/模型设置切换的待生效状态（`applied`/`live`/`changed`）；
+    工具集半边不做（`update_toolset` 今天不读 pending）。
+  - `device_status.permission_rules[]`：只读权限规则投影，标明 `session` 与持久作用域；
+    磁盘规则 5 秒 TTL、session 规则实时。
+  - `usage_aggregate` 增可选 `buckets[{tsHour} & totals]`：按本地时区的小时桶；桶不连续，
+    无记录的小时不补空桶。
+  - `topic_list` / `topic_mark`：列出话题块与锚点、按锚写话题标记；hidden 会话可读不可写，
+    未知会话回 `not_found` 且不建目录；同锚可重复标记，`createdBy: "user"`。
+  - `launch_subagent` 支持 `context_mode`（`inherited-history` / `inherited-context`）。
+- **`--ws-url-file <绝对路径>`**：ws 监听地址写入文件（临时文件 + rename），内容
+  `{url, controlUrl, pid, started}`，三条退出路径都清理；只接受绝对路径。
+- **安全批（U-01…U-07）**
+  - 文件路径参数统一做 `~` / `$VAR` / `${VAR}` 展开（Read/Write/Edit/Glob/Grep/LS/ViewImage/ReadLSP
+    与 `additionalDirectories` 同一规则）；展开后越出允许目录的 `~` 必须询问。
+  - 文件路径越界判定抽成 `path-boundary`，checker 与 analyzer 共用；shell 允许根同源。
+  - `env VAR=x cmd` 不再被当成只读命令。
+  - vault 密钥值并入工具返回的脱敏集合；发送给模型的用户消息同样清洗。
+  - `pgrep`/`ps` 的自我匹配不再把自己的命令行算作匹配（linux-only 门禁）。
+  - 工具必填参数区分「显式 null」与「缺参」；支持 `type` 数组、`anyOf`/`oneOf`、`enum`/`const`。
+- **用量台账补齐**：app-server 与 headless 的交互回合、审批恢复/取消/错误终态都写一行
+  （cron 由 cron-host 单写，不再双记）；恢复轮用量并入同一行。
 - **上游 M3 能力同步（2026-11-14）**
   - **子代理**：子代理自动继承父级的 MCP 服务器；子代理能看到父代理记忆目录的只读指针；
     深度 2 起不允许继续派生子代理；子代理内的 `Task`/Agent 调用改为前台阻塞并直接返回报告；
@@ -37,41 +65,68 @@
     Bash/`exec_command`/Monitor 的 shell 命令可读取 per-agent 变量（与 secret 同名时 secret 优先）；
     提交示例支持 `BASH_COMMIT_TRAILER`。
   - **召回**：父会话与可见 fork 的同一消息只召回/注入一次，优先当前会话副本。
-
 - **工具执行意图落盘**：每个已批准工具在**副作用之前**写一行开始记录（`listener-state/pending-tool-calls.jsonl`），
   返回/异常/中断后写结果。重启恢复据此三分流：已完成 → 直接回放结果不重执行；已开始未完成 → 默认拒绝并
   附拒绝原因；从未开始 → 走正常审批。坏行/不可读一律按「已开始」保守拒绝；**账本不存在**（旧版本升级或
   文件被删）同样整批拒绝，避免把旧版本可能已执行过的副作用再执行一次；恢复轮自身执行也会写意图与结果。
 - **已确认输入落盘**：ack 之前把入站消息写进 `listener-state/input-disposition.json`（临时文件 + fsync +
   原子 rename，跨进程文件锁）。进程在 ack 后崩溃时，下次启动经 hidden 门与会话存在性检查后回放入队；
-  容量/锁/写失败会以 `listener_state_capacity` / `listener_state_busy` / `listener_state_write_failed:<code>`
-  出现在 ack 的错误里，而不是只进日志。
-- **用量台账覆盖恢复终态**：每个 turn（含审批恢复、取消、错误）恰好一行用量记录，恢复轮的用量并入同一行。
+  TUI/headless/cron 与 **app-server attach** 两条启动路径都回放，且回放保留整个入站信封
+  （`noCoalesce`/`processOwnedTurn` 等）；容量/锁/写失败会以 `listener_state_capacity` /
+  `listener_state_busy` / `listener_state_write_failed:<code>` 出现在 ack 的错误里，而不是只进日志。
 - **本地低盘提醒**：本地运行同样在磁盘 ≥90% 或可用 <1 GiB 时收到 `LOW DISK SPACE` 提醒（每个低盘
   episode 一次，空间恢复后重新武装）。
+- **agent-free 会话可被协议命名**：会话列表为 agent-free 行补 `execution_agent_id`
+  （`agent-free:<会话 id>`），`agent_id` 公开值仍为 null。`context_pending`/`topic_list` 据此校验
+  客户端给的 agent：等于执行 agent 才放行，异名回稳定的 not-found。
 
 ### 变更
 
+- **`@earendil-works/pi-ai` 升到 1.5.2**：按新版本 API 重写 plain JSON Schema 与 provider 注册
+  （`azure` 取代 `azure-openai-responses`），模型目录默认值与测试夹具同步更新；三 provider 的实网
+  payload 对比仍属用户侧 L2。
 - **入站输入统一走队列**：所有带内容的入站载荷（WebSocket、app-server、HTTP）经同一条队列与同一个泵，
   ack 的 `disposition` 为 `queued`；此前空闲时直接开回合的路径已删除。
 - **`max_turns` 在审批停顿时生效**：达到上限的待批工具被记为拒绝（随下一请求发出），turn 以 `max_steps`
-  结束，不再无限续跑。
+  结束，不再无限续跑；headless 的审批恢复轮在答复完成后同样受预算约束。
 - **`--listen` 失败可操作**：端口被占用/无权限时给出「停止占用进程或换 `--listen host:port`」的文案，
   错误保留 `code` 与原错误 `cause`；其它 listen 错误原样抛出。
 - **OpenAI 兼容 `/v1/models` 每页最多 200 个 agent**（`agent_list` 不受影响）。
-- **审批恢复读取后端失败不再当作「没有待批」**：失败会向上抛出，不会被静默当已解决。
+- **审批恢复读取后端失败不再当作「没有待批」**：失败会向上抛出，不会被静默当已解决；后停审批恢复的读
+  失败终结该轮，而不是用空拒绝理由继续发送。
+- **Node 运行下限**：`^22.23.4 || ^24.22.1 || ^26.12.1`（`.node-version` 固定 22.23.4）。
 
 ### 修复
 
 - **审批竞态**：发送拒绝前重新读取待批集合，只拒绝仍待批的调用；另一客户端已解决的调用不再触发误报，
   发送阶段的「已解决」拒绝也不再被当作错误。
+- **输入账本只消费一次**：清单条目在 `consumeQueuedTurn`（恢复/发送/审批续跑共用的出队点）退役，
+  重启后不会把已消费的输入再跑一遍；两个账本的临时文件都在启动清扫范围内。
 - **本地代理记录损坏**：0 字节或不可解析的 `agents/*.json` 被隔离为 `.corrupt` 并告警，不再让整个本地
   store 加载失败；损坏记录不会在下次加载时被重复扫描。
 - **Windows 状态写入**：状态文件发布遇 `EPERM`/`EACCES`/`EBUSY` 时重试（10 次递增退避），删除了「rename
   失败就覆盖写」的降级；shell 候选检测改用 `lstat`，悬空符号链接按「存在但不可用」处理。
 - **转录搜索内存**：搜索改为单次逐行流式聚合，不再整读两份大文件；上下文外图片在历史读取里替换为占位，
-  不改变磁盘上的转录。
+  不改变磁盘上的转录。读取预算受限的尾窗口不再把仍在上下文里的消息 id 当成已删除。
 - **app-server 升级被拒时带 JSON 正文**：`unexpected-response` 错误包含状态码与 ≤2 KB 的响应体文案。
+- **base64 `write_file` 路径约束**：`~/../x` 这类展开后越出 home 的目标被拒绝；`move_to` 发布走
+  Windows 重试，避免共享冲突把已落盘的写入判失败。
+- **长时间运行的资源边界**：前台 `Agent` 调用有 10 分钟墙钟上限；任务事件日志的状态表有 512 条 LRU；
+  agent 留言 seam 记住 `clientMessageId` 并对 hidden 目标返回明确的拒绝态（不再降级到 notes 写路径）；
+  脚本 Monitor 保留的 tool context 不会被 4096 淘汰指针删掉。
+- **agent 变量不得覆盖保留环境名**：`PATH`/`LD_PRELOAD`/`NODE_OPTIONS`/harness 自身开关等被忽略，
+  防止变量文件劫持子进程可执行文件解析或沙箱开关。
+- **notes 队列原子重写**：删除「rename 失败就整文件覆盖」的降级，避免崩溃留下截断队列。
+
+### 已知限制
+
+- **Cursor worker** 不在本版（0.7.1 单列，需先裁定是否引入 `@cursor/sdk`）；渠道组（U-15）本版裁掉。
+- **pi-ai 1.5.2 的三 provider 实网 payload** 未由本仓验证，属用户 L2。
+- **agent-free 会话**：旧 store 写出的行没有 `execution_agent_id`，仍可匿名读，但无法与具名 agent 配对；
+  `context_pending` 的 `full_diff` 是同步 git 调用，大仓库下较慢。
+- **`workflow` 脚本的同步死循环**没有超时（`while(true){}` 会占住线程），加超时需先做设计裁定。
+- **`SendAgentMessage` 跨进程运行中不承诺**（只保证同进程队列与下一轮 notes）；外部 worker 目标不支持。
+- **MSIX 真机验收**需先安装 PowerShell 7，登记为用户动作。
 
 ## [0.6.0] - 2026-11-06
 

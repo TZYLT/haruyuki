@@ -791,8 +791,19 @@ its own module and only *reaches* the contract:
 Existing families: `schedule-protocol.ts` (the ten `cron_*` commands, F-05 task
 fields), `dream-protocol.ts` (`dream_status`, `dream_run`, the settings pair),
 `compaction-protocol.ts` (`compaction_prepare` / `commit` / `cancel`; the pending
-preview is listener memory only, `commit` answers `prepare_expired`), and
-`usage-protocol.ts` (`usage_aggregate`, read-only ledger).
+preview is listener memory only, `commit` answers `prepare_expired`),
+`usage-protocol.ts` (`usage_aggregate`, read-only ledger), plus the 0.7.0 batch:
+`context-pending-protocol.ts` (`context_pending`, the frozen-prefix diff),
+`topic-protocol.ts` (`topic_list` / `topic_mark`), `permission-rules-protocol.ts`
+(`device_status.permission_rules`), `file-write-protocol.ts` (`write_file`
+base64/append/move_to) and `subagent-protocol.ts` (`launch_subagent`).
+
+**Agent-free conversations.** A list row for an SDK `query()` / workflow worker
+reports `agent_id: null` and an `execution_agent_id` (`agent-free:<convId>`).
+`context_pending` / `topic_list` verify a supplied `agent_id` against that
+execution agent; a mismatch is a stable not-found, never a fallback to trusting
+the caller. Do not "fix" the null by putting the execution agent into
+`agent_id` — clients round-trip that field into `runtime_start`.
 
 **Compatibility discipline.** Request fields that extend an existing command are
 optional and additive. When a command already uses `type` as its discriminant,

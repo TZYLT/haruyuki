@@ -86,10 +86,14 @@ haruyuki agents list   [--name <名字> | --query <关键词> | --tags <a,b>]
                        [--match-all-tags] [--include-blocks] [--shared] [--limit <n>]
 haruyuki agents create [--name <名字>] [--model <handle>] [--personality <预设>]
                        [--description <文本>] [--tags <a,b>] [--pinned]
+                       [--body <文件|->]
 ```
 
 - `list` 默认按**任一**标签匹配；`--match-all-tags` 改为要求全部匹配；默认最多 20 条。
 - `create` 默认名字是 `Haruyuki`，会建一个 **memfs 已启用、persona.md 已预填**的 agent。
+- `--body <文件|->` 接受完整的创建 body（JSON；`-` 从 stdin 读），用于一次性设置 `model_settings`、
+  `system`、`tool_rules` 等逐项 flag 覆盖不到的字面量；与其它参数互斥；`-` 且 stdin 是 TTY（没有管道输入）
+  时给出可操作错误而不是挂起。
 - **输出仅 JSON**。
 
 ### 模型（`model`，别名 `models`）
@@ -603,7 +607,7 @@ haruyuki import --from ./work.hryk                   # 正式恢复（手敲 ove
 |---|---|---|
 | `/new` | — | 新建会话（保留记忆） |
 | `/fork` | — | 分叉当前会话 |
-| `/btw` | `<问题>` | 分叉会话并问一个旁支问题 |
+| `/btw` | `<问题>` | 分叉会话（只复制当前上下文，`inherited-context`）并问一个旁支问题 |
 | `/resume` | `[conversation_id]` | 恢复历史会话 |
 | `/cd` | `<路径>` | 切换本 TUI 会话的工作目录 |
 | `/exit` | — | 退出会话 |

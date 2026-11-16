@@ -32,7 +32,7 @@ running each subcommand's own `--help` inside this repository.
 | --- | --- | --- | --- |
 | `haruyuki version` | — | — | `src/cli/subcommands/router.ts:14` |
 | `haruyuki memory` | `memfs` | `--agent`, `--memory-dir` | `src/cli/subcommands/memory.ts:18` |
-| `haruyuki agents` | — | `--name`, `--query`, `--tags`, `--match-all-tags`, `--include-blocks`, `--shared`, `--limit`, `--model`, `--personality`, `--description`, `--pinned` | `src/cli/subcommands/agents.ts:18` |
+| `haruyuki agents` | — | `--name`, `--query`, `--tags`, `--match-all-tags`, `--include-blocks`, `--shared`, `--limit`, `--model`, `--personality`, `--description`, `--body`, `--pinned` | `src/cli/subcommands/agents.ts:19` |
 | `haruyuki model` | `models` | `--default`, `--agent`, `--conversation`, `--conv`, `--reasoning`, `--byok`, `--hosted`, `--structured-outputs`, `--help` | `src/cli/subcommands/model.ts:26` |
 | `haruyuki app-server` | — | `--listen`, `--ws-url-file`, `--channels`, `--install-channel-runtimes`, `--openai-api`, `--ws-auth`, `--ws-token-file`, `--ws-token-sha256`, `--ws-shared-secret-file`, `--ws-issuer`, `--ws-audience`, `--ws-max-clock-skew-seconds`, `--help` | `src/cli/subcommands/app-server.ts:102` |
 | `haruyuki messages` | — | `--query`, `--mode`, `--start-date`, `--end-date`, `--limit`, `--all-agents`, `--agent`, `--agent-id`, `--conversation`, `--conversation-id`, `--after`, `--before`, `--order`, `--include-errors`, `--max-pages`, `--out`, `--output`, `--from-agent` | `src/cli/subcommands/messages.ts:49` |
@@ -99,7 +99,7 @@ Examples:
 
 ### `haruyuki agents`
 
-- Help source: `src/cli/subcommands/agents.ts:18`
+- Help source: `src/cli/subcommands/agents.ts:19`
 
 ```text
 Usage:
@@ -121,6 +121,9 @@ Create Options:
   --personality <name>  Personality preset: memo, coding, tutorial, blank, linus, kawaii, claude, codex
   --description <text>  Agent description
   --tags <tag1,tag2>    Tags (comma-separated)
+  --body <file|->       Complete agent create body as JSON, read from a file or
+                        from stdin when the value is "-". Mutually exclusive
+                        with --name/--model/--personality/--description/--tags.
   --pinned              Pin the created agent globally
 
   Creates a memfs-enabled agent with persona.md pre-populated.

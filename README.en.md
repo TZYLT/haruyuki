@@ -116,7 +116,7 @@ node ./haruyuki.js   # start the interactive UI
 ```
 
 > The build output is a **single-file bundle** (~15.9 MiB) with production dependencies inlined; it also emits
-> `--version` should print `0.6.0 (Haruyuki)`. The number comes from `package.json`'s `version` and is **inlined at build time**, so
+> `--version` should print `0.7.0 (Haruyuki)`. The number comes from `package.json`'s `version` and is **inlined at build time**, so
 > changing it requires a rebuild. Model weights and the ONNX runtime are **not** in the package; they are
 > downloaded the first time vector recall is enabled.
 
@@ -233,6 +233,7 @@ older in time**, and they record what changed **relative to the original project
 
 | Version | On npm | What changed, and why you would care |
 |---|---|---|
+| `0.7.0` | - | **Upstream/downstream sync and a security batch**: fills the desktop app-server protocol (pending context, topic list/mark, hourly usage buckets, read-only permission rules, `--ws-url-file`), lands the security batch (path expansion and escapes, `env` read-only classification, secret redaction, required-argument validation), moves `pi-ai` to 1.5.2, and adds subagent inheritance/messaging, CodeMode, scripted Monitors, Workflow budgets and recall dedupe. |
 | `0.6.0` | + | **Vector recall**: Add vector embeddings for recall and search to enhance recall efficiency. |
 | `0.5.1` | + | **TUI display and operation pass**: some TUI operations improved, conversation-switching tabs and command completion added, and known issues fixed along the way. |
 | `0.5.0` | + | **Dreaming**: The agent organizes its memories during idle time to maintain a stable and tidy memory library. Please use this experimental functions with caution. |
