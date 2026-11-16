@@ -11,6 +11,7 @@ const ARGUMENTS = new Set([
   "client_message_id",
   "computer",
   "max_turns",
+  "context_mode",
 ]);
 
 export function isLaunchSubagentCommand(
@@ -48,6 +49,7 @@ export function isLaunchSubagentCommand(
     "conversation_id",
     "client_message_id",
     "computer",
+    "context_mode",
   ]) {
     if (
       args[key] !== undefined &&

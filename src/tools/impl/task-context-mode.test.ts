@@ -174,7 +174,7 @@ describe("launchSubagent context_mode", () => {
   test("rejects standalone before forking", async () => {
     installForkBackend();
 
-    const result = await launchFork({ context_mode: "standalone" });
+    const result = await launchFork({ context_mode: "standalone" as never });
 
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error).toContain("standalone");

@@ -66,6 +66,7 @@ export type {
   ExternalToolExecutor,
 } from "@/tools/external-tool-types";
 
+import { evictOldestUnretainedContext } from "@/tools/execution-context-eviction";
 import {
   deferToolContextRelease,
   setRetainedContextReleaser,
@@ -417,13 +418,12 @@ function saveExecutionContext(snapshot: ToolExecutionContextSnapshot): string {
   const contextId = `ctx-${Date.now()}-${toolExecutionContextCounter++}`;
   contexts.set(contextId, snapshot);
 
-  // Keep memory bounded; stale turns won't need old snapshots.
+  // Keep memory bounded; stale turns won't need old snapshots. A snapshot a
+  // script Monitor still holds is skipped, so eviction never strands a live
+  // holder (`execution-context-eviction.ts`).
   const MAX_CONTEXTS = 4096;
   if (contexts.size > MAX_CONTEXTS) {
-    const oldestContextId = contexts.keys().next().value;
-    if (oldestContextId) {
-      contexts.delete(oldestContextId);
-    }
+    evictOldestUnretainedContext(contexts);
   }
 
   return contextId;

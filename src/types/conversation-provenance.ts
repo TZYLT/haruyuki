@@ -82,6 +82,25 @@ export interface ConversationListRow
   hidden?: boolean;
   /** Size of the current context (`in_context_message_ids`), not the log. */
   context_message_count?: number;
+  /**
+   * The execution agent an agent-free conversation is scoped by
+   * (`agent-free:<conversationId>`).
+   *
+   * Such a conversation has no owning agent, so `agent_id` stays null on the
+   * wire; but the backend resolves its own execution agent internally, and
+   * that id is the only scope a client can name for `context_pending` /
+   * `topic_list`. The two commands verify the supplied `agent_id` against it
+   * (and refuse a mismatch) instead of leaving an agent-free row unverifiable.
+   * Absent on every other row and on records written before this projection.
+   */
+  execution_agent_id?: string;
+  /**
+   * Set on an agent-free conversation (SDK `query()` / workflow worker). The
+   * stored record's `agent_id` is the synthesized execution agent, but the
+   * public row reports no owner; this flag lets a consumer tell the two cases
+   * apart without interpreting the id prefix.
+   */
+  agent_free?: boolean;
 }
 
 /**

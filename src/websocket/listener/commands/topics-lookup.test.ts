@@ -29,7 +29,6 @@ import {
   respondTopicMark,
   TOPIC_CONVERSATION_LOOKUP_LIMIT,
   TOPIC_CONVERSATION_NOT_FOUND_TEXT,
-  TOPIC_CONVERSATION_UNVERIFIED_TEXT,
 } from "./topics";
 
 type Row = { id: string; summary?: string; agent_id?: string };
@@ -238,13 +237,30 @@ describe("topic owner pairing", () => {
       system: "agent-free",
       is_subagent: true,
     } as never);
+    const executionAgentId = `agent-free:${agentFree.id}`;
+    // The row exposes the execution agent it is scoped by, so naming it pairs
+    // like any other owner and naming a different agent is a plain miss.
     expect(
-      (await resolveTopicConversationAccess(f.backend, agentFree.id, f.otherId))
-        .status,
-    ).toBe("unavailable");
+      await resolveTopicConversationAccess(f.backend, agentFree.id, f.otherId),
+    ).toEqual({ status: "missing" });
+    expect(
+      await resolveTopicConversationAccess(
+        f.backend,
+        agentFree.id,
+        executionAgentId,
+      ),
+    ).toMatchObject({
+      status: "found",
+      agentId: executionAgentId,
+      agentIdSource: "owner",
+    });
     expect(
       await resolveTopicConversationAccess(f.backend, agentFree.id),
-    ).toMatchObject({ status: "found", agentIdSource: "unresolved" });
+    ).toMatchObject({
+      status: "found",
+      agentId: executionAgentId,
+      agentIdSource: "owner",
+    });
   });
 
   test("topic_list refuses another agent's id and creates nothing", async () => {
@@ -308,13 +324,14 @@ describe("topic owner pairing", () => {
     expect(topicRowCount(transcript)).toBe(0);
   });
 
-  test("an agent-free conversation refuses a client-named agent but reads without one", async () => {
+  test("an agent-free conversation pairs with its execution agent", async () => {
     const f = await pairingFixture();
     const agentFree = await f.backend.createEphemeralConversation({
       model: "openai/gpt-5.6-luna",
       system: "agent-free",
       is_subagent: true,
     } as never);
+    const executionAgentId = `agent-free:${agentFree.id}`;
     const directoriesBefore = conversationDirectories(f.storageDir);
     const { send, sent } = collector();
 
@@ -330,7 +347,22 @@ describe("topic owner pairing", () => {
     );
     expect(sent.at(-1)).toMatchObject({
       success: false,
-      error: TOPIC_CONVERSATION_UNVERIFIED_TEXT,
+      error: TOPIC_CONVERSATION_NOT_FOUND_TEXT,
+    });
+
+    await respondTopicList(
+      {
+        type: "topic_list",
+        request_id: "pair-free-exec",
+        conversation_id: agentFree.id,
+        agent_id: executionAgentId,
+      },
+      f.backend,
+      send,
+    );
+    expect(sent.at(-1)).toMatchObject({
+      success: true,
+      conversation_id: agentFree.id,
     });
 
     await respondTopicList(

@@ -2533,6 +2533,11 @@ export async function handleHeadlessCommand(
 
       if (approvalPendingRecovery) {
         await resolveAllPendingApprovals();
+        // Approvals are resolved, so ending here no longer leaves the backend
+        // waiting for an answer. Enforce the cap on the recovery turn too: the
+        // top-of-loop check skips approval continuations to avoid stranding the
+        // server, and this is the first point where stopping is safe.
+        await checkMaxTurns(stopReason, fallbackError);
         continue;
       }
 

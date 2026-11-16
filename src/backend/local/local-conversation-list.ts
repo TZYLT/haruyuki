@@ -68,3 +68,27 @@ export function listLocalConversations(
 
   return conversations.slice(0, limit).map(toHiddenConversationSummary);
 }
+
+/**
+ * Project an agent-free conversation onto the owner fields the wire carries.
+ *
+ * The stored record's `agent_id` is the synthesized execution agent
+ * (`agent-free:<id>`); the public object deliberately reports `agent_id: null`
+ * because there is no owning agent. The list row keeps that null, and also
+ * carries the execution agent: it is the scope the backend itself resolves for
+ * the conversation, and the only id a client can name for `context_pending` /
+ * `topic_list`. Without it those commands cannot verify a supplied `agent_id`
+ * and an agent-free row is either unverifiable (topics) or trusted blindly.
+ */
+export function agentFreeConversationRow(
+  row: HiddenConversationSummary,
+): HiddenConversationSummary {
+  const executionAgentId = row.agent_id;
+  return {
+    ...row,
+    agent_id: null as unknown as string,
+    ...(typeof executionAgentId === "string" && executionAgentId
+      ? { execution_agent_id: executionAgentId }
+      : {}),
+  };
+}

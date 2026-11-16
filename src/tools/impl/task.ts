@@ -80,7 +80,6 @@ interface TaskArgs extends Partial<SubagentLaunchArgs> {
   parentScope?: { agentId: string; conversationId: string }; // Injected by executeTool for notification routing
   /** Test seam: replace the launcher. Production callers must not set it. */
   deps?: { launchSubagentImpl?: typeof launchSubagent };
-  context_mode?: unknown; // Task fork only: what the fork copies (validated below)
 }
 
 // Valid subagent_types when deploying an existing agent

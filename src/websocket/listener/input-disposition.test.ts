@@ -164,11 +164,17 @@ async function waitFor(
 }
 
 describe("persistInboundInput", () => {
-  test("a repeated client message id keeps exactly one entry", async () => {
+  test("two connections retrying one client message id keep exactly one entry", async () => {
     const incoming = contentInput("cm-dup");
 
     const first = await persistInboundInput(incoming);
-    const second = await persistInboundInput(incoming);
+    // A second client (or a reconnect) retries the same logical input: the
+    // envelope differs, the idempotency key does not, so the ledger must not
+    // grow a second row that startup replay would then consume twice.
+    const second = await persistInboundInput({
+      ...contentInput("cm-dup"),
+      connectionId: "conn-other",
+    });
 
     expect(first.ok).toBe(true);
     expect(second.ok).toBe(true);

@@ -548,7 +548,60 @@ describe("the failure shapes", () => {
     expect(response.error).toBe(CONTEXT_PENDING_SCOPE_NOT_FOUND_TEXT);
   });
 
-  test("an ownerless (agent-free) row is still readable", async () => {
+  test("an ownerless (agent-free) row is read through its execution agent", async () => {
+    let read = false;
+    __testSetBackend({
+      listConversations: async () => [
+        {
+          id: "local-conv-9",
+          agent_id: null,
+          execution_agent_id: "execution-agent",
+        },
+      ],
+      getContextPending: async () => {
+        read = true;
+        return baseReport();
+      },
+    } as never);
+
+    const response = await sendCommand({
+      type: "context_pending",
+      request_id: "pending-agent-free",
+      conversation_id: "local-conv-9",
+      agent_id: "execution-agent",
+    });
+
+    expect(response.success).toBe(true);
+    expect(read).toBe(true);
+  });
+
+  test("an agent-free row refuses a different agent than its execution agent", async () => {
+    __testSetBackend({
+      listConversations: async () => [
+        {
+          id: "local-conv-9",
+          agent_id: null,
+          execution_agent_id: "execution-agent",
+        },
+      ],
+      getContextPending: async () => {
+        throw new Error("another agent's memory must not be read");
+      },
+    } as never);
+
+    const response = await sendCommand({
+      type: "context_pending",
+      request_id: "pending-agent-free-foreign",
+      conversation_id: "local-conv-9",
+      agent_id: "other-agent",
+    });
+
+    expect(response.success).toBe(false);
+    expect(response.report).toBeNull();
+    expect(response.error).toBe(CONTEXT_PENDING_SCOPE_NOT_FOUND_TEXT);
+  });
+
+  test("an agent-free row with no execution agent stays readable", async () => {
     let read = false;
     __testSetBackend({
       listConversations: async () => [{ id: "local-conv-9", agent_id: null }],
@@ -560,7 +613,7 @@ describe("the failure shapes", () => {
 
     const response = await sendCommand({
       type: "context_pending",
-      request_id: "pending-agent-free",
+      request_id: "pending-agent-free-legacy",
       conversation_id: "local-conv-9",
       agent_id: "execution-agent",
     });

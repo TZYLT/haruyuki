@@ -22,6 +22,13 @@ export interface SubagentLaunchArgs {
     servers?: string[];
   };
   max_turns?: number;
+  /**
+   * Fork copy mode, honoured only by a `fork: true` subagent (the same enum and
+   * validation as the Task tool): `inherited-history` (default, full history) or
+   * `inherited-context` (context only). `standalone` is a valid provenance mode
+   * but rejected here, because a deployed Task always has a parent.
+   */
+  context_mode?: "inherited-history" | "inherited-context";
 }
 
 export type SubagentLaunchResult =

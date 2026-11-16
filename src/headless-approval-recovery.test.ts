@@ -65,6 +65,22 @@ describe("headless approval recovery wiring", () => {
     expect(importBlock).toContain("extractConflictDetail");
   });
 
+  test("the approval recovery branch enforces the cap after resolving approvals", () => {
+    // The top-of-loop check skips approval continuations on purpose (exiting
+    // while the backend waits for an answer would strand it). After the stale
+    // approvals are answered, stopping is safe again, so the recovery branch
+    // must re-check the budget before continuing.
+    const start = source.indexOf("if (approvalPendingRecovery) {");
+    expect(start).toBeGreaterThan(-1);
+    const end = source.indexOf("continue;", start);
+    expect(end).toBeGreaterThan(start);
+    const segment = source.slice(start, end);
+    expect(segment).toContain("await resolveAllPendingApprovals();");
+    expect(segment).toContain(
+      "await checkMaxTurns(stopReason, fallbackError);",
+    );
+  });
+
   test("resume approval recovery queues stale denials instead of replaying tools", () => {
     const start = source.indexOf("let queuedRecoveredApprovalResults");
     const end = source.indexOf(

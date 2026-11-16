@@ -73,7 +73,9 @@ function expectPathSuffix(value: unknown, suffixParts: string[]): void {
 function writeFakeLetta(binDir: string, version: FakeLettaVersion): string {
   mkdirSync(binDir, { recursive: true });
   const isWindows = process.platform === "win32";
-  const executableName = isWindows ? "haruyuki.cmd" : "letta";
+  // The script probes `shutil.which("letta")`, so the Windows shim must carry
+  // that name too (the extension only satisfies PATHEXT).
+  const executableName = isWindows ? "letta.cmd" : "letta";
   const lettaPath = join(binDir, executableName);
   if (isWindows) {
     const versionLines = [

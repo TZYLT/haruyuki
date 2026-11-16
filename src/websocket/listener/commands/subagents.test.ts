@@ -180,4 +180,40 @@ describe("subagent command context", () => {
     expect(parent.turnLifecycle.currentLease).toBe(lease);
     parent.turnLifecycle.finish(lease, "end_turn");
   });
+
+  test("passes context_mode through to the launcher", async () => {
+    const parent = createConversationRuntime(
+      createRuntime(),
+      "agent-a",
+      "conv-a",
+    );
+    const lease = parent.turnLifecycle.begin({
+      origin: "message",
+      workingDirectory: cwdA,
+    });
+    let received: unknown;
+    const response = await handleLaunchSubagentCommand(
+      {
+        type: "launch_subagent",
+        request_id: "context-mode-launch",
+        runtime: { agent_id: "agent-a", conversation_id: "conv-a" },
+        args: { ...args, context_mode: "inherited-context" },
+      },
+      parent,
+      undefined,
+      async (input) => {
+        received = input.context_mode;
+        return {
+          success: true,
+          task_id: "task-1",
+          output_file: "/tmp/task-1.log",
+          agent_id: "agent-child",
+          conversation_id: "conv-child",
+        };
+      },
+    );
+    expect(received).toBe("inherited-context");
+    expect(response).toMatchObject({ success: true, task_id: "task-1" });
+    parent.turnLifecycle.finish(lease, "end_turn");
+  });
 });

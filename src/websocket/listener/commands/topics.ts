@@ -158,11 +158,10 @@ export function topicConversationHidden(row: unknown): boolean {
  * overrides the agent the listing reports, so the later backend calls run in
  * the conversation's scope rather than the client's. A named agent that
  * disagrees with the row is `missing` (the same stable not-found text; the
- * owner is not leaked), and a client-named agent on an agent-free row is
- * `unavailable` because the list exposes no execution agent to check it
- * against. The only unverified branch is an agent-free row read with no
- * `agent_id`: the backend then resolves its own `agent-free:<id>` execution
- * agent, and the write path is already refused earlier by the hidden gate.
+ * owner is not leaked). An agent-free row has no owning agent, but the list
+ * carries its execution agent, so naming that id is verified like any other
+ * owner and a different id is `missing`; only a record that exposes neither
+ * (an older store) keeps the `unavailable` refusal.
  */
 export async function resolveTopicConversationAccess(
   backend: Pick<Backend, "listConversations" | "retrieveAgent">,
@@ -194,21 +193,26 @@ export async function resolveTopicConversationAccess(
         }
       : { status: "missing" };
   }
-  // An agent-free conversation reports `agent_id: null`; leaving it undefined
-  // lets the backend resolve its own execution agent instead of guessing one.
+  // An agent-free conversation reports `agent_id: null`, but its row also
+  // carries the execution agent the backend resolves for it. Prefer that owner:
+  // then a client can name the scope it is actually read in, and a different id
+  // is refused like any other mismatch. Rows from an older store lack the field,
+  // which is why the unverified branch below still exists.
   const ownedAgentId =
     typeof row.agent_id === "string" && row.agent_id.length > 0
       ? row.agent_id
-      : undefined;
+      : typeof row.execution_agent_id === "string" &&
+          row.execution_agent_id.length > 0
+        ? row.execution_agent_id
+        : undefined;
   const hidden = topicConversationHidden(row);
   if (ownedAgentId === undefined) {
-    // The list projects `agent_id: null` for an agent-free conversation and
-    // does not expose the `agent-free:<id>` execution agent it resolves
-    // internally, so a client-named agent cannot be checked against anything.
-    // Trusting it would run the read in a scope nothing verified; refuse it
-    // (R13). With no agent id the backend resolves its own execution agent,
-    // which is the only unverified branch and is read-only (a mark on this
-    // hidden conversation is refused by the hidden gate before this point).
+    // Neither an owner nor an execution agent: nothing can check a client-named
+    // agent against. Trusting it would run the read in a scope nothing
+    // verified; refuse it (R13). With no agent id the backend resolves its own
+    // execution agent, which is the only unverified branch and is read-only (a
+    // mark on this hidden conversation is refused by the hidden gate before
+    // this point).
     if (agentId !== undefined) {
       return {
         status: "unavailable",

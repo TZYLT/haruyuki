@@ -298,6 +298,33 @@ describe("listLocalConversations provenance annotations (F-01 §5.2.4)", () => {
   });
 });
 
+describe("agent-free list projection (D44)", () => {
+  test("keeps the public owner null and exposes the execution agent", async () => {
+    const storageDir = await mkdtemp(join(tmpdir(), "agent-free-list-"));
+    try {
+      const backend = new LocalBackend({ storageDir, memfsEnabled: false });
+      const worker = await backend.createEphemeralConversation({
+        model: "openai/gpt-5.6-luna",
+        system: "agent-free worker",
+      });
+      const rows = (await backend.listConversations(
+        {},
+      )) as unknown as HiddenConversationSummary[];
+      const row = rows.find((candidate) => candidate.id === worker.id);
+
+      // The public owner stays null: there is no owning agent. The execution
+      // agent is the scope the backend resolves internally, and the only id a
+      // client can name for context_pending / topic_list on this row.
+      expect(row).toBeDefined();
+      expect(row?.agent_id).toBeNull();
+      expect(row?.agent_free).toBe(true);
+      expect(row?.execution_agent_id).toBe(`agent-free:${worker.id}`);
+    } finally {
+      await rm(storageDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("hidden conversations through the local backend (F-01 §5.2)", () => {
   test("hidden_only lists only hidden records; the default list excludes them", async () => {
     const storageDir = await mkdtemp(join(tmpdir(), "hidden-list-"));

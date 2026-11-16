@@ -53,6 +53,9 @@ function atEndpointKey(): EmbeddingWizardState {
     backend: "endpoint",
   });
   state = apply(state, { type: "choose-gpu", role: "auto" });
+  // 48-5 added the storage-precision step between GPU and the endpoint form;
+  // skipping it leaves the wizard parked on "precision".
+  state = apply(state, { type: "choose-precision", precision: "int8" });
   state = apply(state, { type: "choose-endpoint-kind", kind: "openai" });
   state = apply(state, {
     type: "update-endpoint",

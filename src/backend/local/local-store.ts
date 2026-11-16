@@ -49,7 +49,10 @@ import {
 } from "./local-conversation-delete";
 import { selectLocalMessagesForFork } from "./local-conversation-fork";
 import { localConversationKey } from "./local-conversation-key";
-import { listLocalConversations } from "./local-conversation-list";
+import {
+  agentFreeConversationRow,
+  listLocalConversations,
+} from "./local-conversation-list";
 import {
   forkContextMode,
   forkedConversationProvenance,
@@ -704,13 +707,7 @@ export class LocalStore {
     this.refreshLoadedConversationRecordsFromStorage();
 
     return listLocalConversations(this.conversations.values(), body).map(
-      (conversation) =>
-        (conversation as StoredConversation).agent_free
-          ? ({
-              ...conversation,
-              agent_id: null,
-            } as unknown as HiddenConversationSummary)
-          : conversation,
+      (row) => (row.agent_free === true ? agentFreeConversationRow(row) : row),
     );
   }
 

@@ -237,16 +237,25 @@ async function conversationExists(
   } catch {
     return { status: "unverified" };
   }
-  const rows = pageItems<{ id?: unknown; agent_id?: unknown }>(page);
+  const rows = pageItems<{
+    id?: unknown;
+    agent_id?: unknown;
+    execution_agent_id?: unknown;
+  }>(page);
   const row = rows.find((candidate) => candidate.id === conversationId);
   if (row) {
-    return {
-      status: "found",
-      ownerAgentId:
-        typeof row.agent_id === "string" && row.agent_id.length > 0
-          ? row.agent_id
-          : undefined,
-    };
+    // An agent-free row has no owner (`agent_id: null`) but does carry the
+    // execution agent its scope resolves to. Either one is a positive answer;
+    // when both are absent the row is unverified and the caller keeps the old
+    // permissive branch.
+    const owner =
+      typeof row.agent_id === "string" && row.agent_id.length > 0
+        ? row.agent_id
+        : typeof row.execution_agent_id === "string" &&
+            row.execution_agent_id.length > 0
+          ? row.execution_agent_id
+          : undefined;
+    return { status: "found", ownerAgentId: owner };
   }
   // A full page cannot distinguish "absent" from "beyond this page".
   return rows.length >= CONTEXT_PENDING_CONVERSATION_LOOKUP_LIMIT

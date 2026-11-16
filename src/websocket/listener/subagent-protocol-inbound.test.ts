@@ -39,6 +39,27 @@ describe("launch_subagent protocol", () => {
       );
     },
   );
+  test.each(["inherited-history", "inherited-context"])(
+    "accepts the fork context_mode %s",
+    (context_mode) => {
+      const input = { ...command, args: { ...command.args, context_mode } };
+      expect(isLaunchSubagentCommand(input)).toBe(true);
+      expect(parseServerMessage(Buffer.from(JSON.stringify(input)))).toEqual(
+        input,
+      );
+    },
+  );
+  test.each(["", 42, null])(
+    "rejects a non-string context_mode %j",
+    (context_mode) => {
+      expect(
+        isLaunchSubagentCommand({
+          ...command,
+          args: { ...command.args, context_mode },
+        }),
+      ).toBe(false);
+    },
+  );
   test.each([
     { request_id: "" },
     { args: { ...command.args, client_message_id: "" } },
