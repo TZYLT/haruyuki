@@ -16,6 +16,9 @@ does not need this turn to block on the answer.
 3. **A target running in another process** is **not** promised at all. Do not
    rely on it; that case is the same as state 2.
 
+A hidden conversation is refused outright rather than downgraded to state 2: it
+is read-only, so nothing is queued anywhere.
+
 So this tool never gives you a live reply. Do not call it in a loop waiting for
 one, and do not resend the same message: a retry with the same turn and text is
 deduplicated on the pending-message queue, and the result tells you it was
@@ -29,6 +32,10 @@ already queued.
   except when it is the parent conversation, whose agent is known.
 - A message from an agent you cannot name is refused: the recipient must be able
   to answer you.
+- **External coding workers are out of scope.** A Claude Code, Codex or OpenCode
+  worker is steered through the `Agent` tool's own session, not through an
+  agent's pending-message queue, so an id like `claude_…`, `codex_…` or
+  `opencode_…` is refused here.
 
 ## If you are a subagent
 

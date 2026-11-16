@@ -62,6 +62,15 @@ const MAX_DOCUMENT_BYTES = 128 * 1024 * 1024;
 const STALE_TEMP_MAX_AGE_MS = 24 * 60 * 60 * 1_000;
 /** `.input-disposition.` prefix, and only `.tmp` names, are ours to delete. */
 const TEMP_PREFIX = ".input-disposition.";
+/**
+ * The sibling ledger's temp files, from `writeLinesAtomically` in
+ * `pending-tool-calls.ts`. §2 lists `.pending-tool-calls.<pid>.<rand>.tmp` as a
+ * temp class the startup sweep is meant to recognise, and that sweep only ran
+ * for this file's prefix: a crash inside the tool-call rewrite — or a rename
+ * the retry budget did not save — orphaned one file per occurrence, forever.
+ */
+const PENDING_TOOL_CALLS_TEMP_PREFIX = ".pending-tool-calls.";
+const TEMP_PREFIXES = [TEMP_PREFIX, PENDING_TOOL_CALLS_TEMP_PREFIX];
 const TEMP_SUFFIX = ".tmp";
 const DOCUMENT_TOO_LARGE_REASON = "listener_state_document_too_large";
 const LOCK_TIMEOUT_MS = 2_000;
@@ -76,6 +85,20 @@ export interface InputDispositionEntry {
   clientMessageId?: string;
   messages: unknown[];
   receivedAt: string;
+  /**
+   * The rest of the `IncomingMessage` envelope, minus the fields already
+   * spelled out above (`type`/`agentId`/`conversationId`/`messages`).
+   *
+   * A queued turn is not just its messages: `noCoalesce` and `processOwnedTurn`
+   * decide whether the turn owns its output and may share a batch, and
+   * `excludeInteractiveTools` / `responseFormat` / `clientToolAllowlist` reach
+   * the send. Replaying only `messages` therefore resurrects the text but not
+   * the turn: an HTTP-bridge turn loses `processOwnedTurn` and then waits for a
+   * subscriber that never attaches, and a no-coalesce turn gets merged into
+   * someone else's batch. `docs/51-6` §3.3 says to re-enqueue the entry, so the
+   * entry has to carry everything the first enqueue carried.
+   */
+  envelope?: Record<string, unknown>;
   /**
    * Failed replay attempts (`docs/51-6` §3.3). Absent until the first failure;
    * the entry stays on disk so the next startup tries again.
@@ -118,6 +141,7 @@ export async function persistInboundInput(
     ...(clientMessageId ? { clientMessageId } : {}),
     messages: incoming.messages,
     receivedAt: new Date().toISOString(),
+    ...envelopeOf(incoming),
   };
   const path = getInputDispositionPath();
   try {
@@ -184,11 +208,13 @@ export async function removeInputDispositionEntry(
 }
 
 /**
- * Delete `.input-disposition.*.tmp` files older than 24 hours (§3.6).
+ * Delete our own `.tmp` files older than 24 hours (§3.6).
  *
- * Only that exact prefix and suffix pair is eligible, so a foreign temp file in
- * the same directory survives. A live writer holds its temp for milliseconds;
- * the 24-hour age is what makes deletion safe without inspecting the owner.
+ * Both listener-state ledgers write through a temp file that is renamed into
+ * place, so both prefixes are eligible. Only an exact prefix and the `.tmp`
+ * suffix match, so a foreign temp file in the same directory survives. A live
+ * writer holds its temp for milliseconds; the 24-hour age is what makes deletion
+ * safe without inspecting the owner.
  *
  * @returns how many stale temp files were removed.
  */
@@ -203,7 +229,11 @@ export function cleanupStaleInputDispositionTemps(): number {
   }
   let removed = 0;
   for (const name of names) {
-    if (!name.startsWith(TEMP_PREFIX) || !name.endsWith(TEMP_SUFFIX)) continue;
+    if (
+      !name.endsWith(TEMP_SUFFIX) ||
+      !TEMP_PREFIXES.some((prefix) => name.startsWith(prefix))
+    )
+      continue;
     const path = join(directory, name);
     try {
       const stats = statSync(path);
@@ -464,7 +494,33 @@ function toIncomingMessage(entry: InputDispositionEntry): IncomingMessage {
     ...(entry.agentId ? { agentId: entry.agentId } : {}),
     conversationId: entry.conversationId,
     messages: entry.messages as IncomingMessage["messages"],
-  };
+    // `docs/51-6` §3.3: re-enqueue the entry, not a reduced version of it. The
+    // flags restored here are exactly the ones {@link envelopeOf} stored.
+    ...(entry.envelope ?? {}),
+  } as IncomingMessage;
+}
+
+/**
+ * The `IncomingMessage` fields {@link toIncomingMessage} does not spell out.
+ *
+ * Only own enumerable primitives survive JSON, which is all the ledger can
+ * promise; `undefined` is dropped so an absent flag stays absent on the way
+ * back (`exactOptionalPropertyTypes`).
+ */
+function envelopeOf(incoming: IncomingMessage): {
+  envelope?: Record<string, unknown>;
+} {
+  const {
+    type: _type,
+    agentId: _agentId,
+    conversationId: _conversationId,
+    messages: _messages,
+    ...rest
+  } = incoming as IncomingMessage & Record<string, unknown>;
+  const envelope = Object.fromEntries(
+    Object.entries(rest).filter(([, value]) => value !== undefined),
+  );
+  return Object.keys(envelope).length > 0 ? { envelope } : {};
 }
 
 /**

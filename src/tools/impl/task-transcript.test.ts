@@ -12,8 +12,11 @@ import { join } from "node:path";
 import type { SubagentResult } from "@/agent/subagents";
 import { createBackgroundOutputFile } from "@/tools/impl/process_manager";
 import {
+  __clearTaskEventLogStatesForTest,
   __setTaskEventsMaxBytesForTest,
+  __trackedTaskEventLogCountForTest,
   buildTaskResultHeader,
+  MAX_TRACKED_EVENT_LOGS,
   recordTaskEvent,
   type TaskEvent,
   taskEventsFileFor,
@@ -314,5 +317,36 @@ describe("recordTaskEvent", () => {
         "header",
       ),
     ).not.toThrow();
+  });
+
+  test("stops tracking event logs past the retained limit", () => {
+    __clearTaskEventLogStatesForTest();
+    try {
+      for (let index = 0; index < MAX_TRACKED_EVENT_LOGS; index += 1) {
+        recordTaskEvent(newTranscript(`task_events_lru_${index}`), undefined, {
+          type: "text",
+          text: "x",
+        });
+      }
+      expect(__trackedTaskEventLogCountForTest()).toBe(MAX_TRACKED_EVENT_LOGS);
+
+      // One more log evicts the least recently written one, not the newest.
+      const newest = newTranscript("task_events_lru_newest");
+      recordTaskEvent(newTranscript("task_events_lru_extra"), undefined, {
+        type: "text",
+        text: "x",
+      });
+      expect(__trackedTaskEventLogCountForTest()).toBe(MAX_TRACKED_EVENT_LOGS);
+
+      // A log that is still being written keeps its state: the sequence number
+      // continues instead of restarting at 1.
+      recordTaskEvent(newest, undefined, { type: "text", text: "first" });
+      recordTaskEvent(newest, undefined, { type: "text", text: "second" });
+      expect(readEventObjects(newest).map((event) => event.seq)).toEqual([
+        1, 2,
+      ]);
+    } finally {
+      __clearTaskEventLogStatesForTest();
+    }
   });
 });

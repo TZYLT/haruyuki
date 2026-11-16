@@ -364,6 +364,19 @@ export function consumeQueuedTurn(runtime: ConversationRuntime): {
     );
   }
 
+  // The ledger exists to replay input the queue had not consumed yet. Now that
+  // a turn owns this batch, drop its entries so a restart cannot enqueue the
+  // same messages a second time (`docs/51-6` §3.1). This lives in the consume
+  // rather than in the pump because `recovery.ts`, `send.ts` and
+  // `turn-approval.ts` dequeue continuation batches through this function
+  // without ever entering `drainQueuedMessages`; leaving those entries behind
+  // turns a normal turn into a duplicate on the next start.
+  forgetConsumedInputDisposition(
+    runtime,
+    queuedTurn.conversationId,
+    dequeuedBatch,
+  );
+
   return {
     dequeuedBatch,
     queuedTurn,
@@ -508,14 +521,6 @@ async function drainQueuedMessages(
       }
 
       const { dequeuedBatch, queuedTurn } = consumedQueuedTurn;
-      // The ledger exists to replay input the queue had not consumed yet. Now
-      // that a turn owns this batch, drop its entries so a restart cannot
-      // enqueue the same messages a second time (`docs/51-6` §3.1).
-      forgetConsumedInputDisposition(
-        runtime,
-        queuedTurn.conversationId,
-        dequeuedBatch,
-      );
       // The counter write is best-effort and must not hold the pump: the first
       // write in a process creates the transcript directory and takes a file
       // lock (~180ms measured), which is enough to delay the next queued turn

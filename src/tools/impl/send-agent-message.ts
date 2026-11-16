@@ -46,8 +46,21 @@ const SELF_ERROR =
 const HOP_ERROR =
   "a forwarded message cannot be forwarded again. Answer the sender of this turn instead of relaying it onward.";
 const MISSING_MESSAGE_ERROR = `"message" is required — the text to deliver (1–${AGENT_NOTE_MAX_TEXT_CHARS} characters).`;
+/**
+ * Agent-id prefixes of the external coding workers (D-09). They are steered
+ * through their own session helpers (`sendClaudeMessage`, `sendCodexMessage`,
+ * the OpenCode session), not through a haruyuki agent's note queue, so they are
+ * out of scope here by design. Spelled out locally rather than imported: the
+ * module that owns them also pulls the reminders engine, which this tool has no
+ * business depending on.
+ */
+const EXTERNAL_WORKER_PREFIXES = ["claude_", "codex_", "opencode_"] as const;
+const EXTERNAL_WORKER_ERROR = (agentId: string): string =>
+  `${JSON.stringify(agentId)} is an external coding worker, not a haruyuki agent. This tool only reaches agents; steer a Claude Code, Codex or OpenCode worker through the Agent tool instead.`;
 const DELAYED_NOTE =
   "The target is not running in this process, so it reads the message at the start of its next turn. That is not a live reply: do not wait for one, and do not resend it.";
+const REFUSED_ERROR = (target: string): string =>
+  `${target} is a hidden conversation, which is read-only: nothing was sent, and the message was not queued either. Message the agent by its ordinary conversation instead.`;
 const IN_PROCESS_NOTE =
   "The message is queued for that target's next turn in this process. That is not a live reply: do not wait for one, and do not resend it.";
 
@@ -138,6 +151,15 @@ function resolveTarget(
 ): TargetResolution {
   const explicitAgent = readArg(args.agent_id);
   const explicitConversation = readArg(args.conversation_id);
+  // Checked before the shared validator, which would also reject these — but as
+  // "Invalid agent ID", which invites the model to retry with another spelling
+  // instead of using the tool that can actually steer the worker.
+  if (
+    explicitAgent !== undefined &&
+    EXTERNAL_WORKER_PREFIXES.some((prefix) => explicitAgent.startsWith(prefix))
+  ) {
+    return { ok: false, error: EXTERNAL_WORKER_ERROR(explicitAgent) };
+  }
   let agentId: string | undefined;
   let conversationId: string | undefined;
   try {
@@ -175,14 +197,22 @@ function resolveTarget(
     : { ok: true, target: { agentId } };
 }
 
-/** Without a turn id the target joins the seed, so `text + target` still dedupes. */
+/**
+ * Without a turn id the target joins the seed, so `text + target` still dedupes.
+ *
+ * The parts are JSON-encoded rather than colon-joined: a `":"` separator makes
+ * `("agent-1", "conv-9:hi")` and `("agent-1:conv-9", "hi")` hash identically, so
+ * a text that happens to start with a conversation id would be silently treated
+ * as a retry of a different send and dropped.
+ */
 function messageIdFor(
   senderAgentId: string,
   seed: string,
   text: string,
 ): string {
-  const parts = [senderAgentId, seed, text].join(":");
-  return createHash("sha1").update(parts).digest("hex");
+  return createHash("sha1")
+    .update(JSON.stringify([senderAgentId, seed, text]))
+    .digest("hex");
 }
 
 /** Queue one message and report what happened; the result never echoes the text. */
@@ -222,6 +252,13 @@ export async function send_agent_message(
     envValue(env, "HARUYUKI_TURN_ID") ?? envValue(env, "HARUYUKI_RUN_ID");
   const senderConvId = resolveSenderConversationId(env);
   const targetWords = `${target.agentId}${target.conversationId !== undefined ? `, conversation ${target.conversationId}` : ""}`;
+  // One key for both channels: whichever one carries the message, a retry with
+  // the same turn and text must not arrive twice.
+  const clientMessageId = messageIdFor(
+    senderAgentId,
+    senderTurnId ?? `no-turn:${targetSeed}`,
+    text,
+  );
 
   // Channel A first: a target already running in this process must not also get
   // a note, or the same message would arrive twice.
@@ -232,6 +269,7 @@ export async function send_agent_message(
       : {}),
     text,
     fromAgentId: senderAgentId,
+    clientMessageId,
   });
   if (delivered === "delivered") {
     return {
@@ -241,6 +279,19 @@ export async function send_agent_message(
       target,
     };
   }
+  if (delivered === "duplicate") {
+    return {
+      content: `${TOOL_NAME}: this message already reached ${targetWords} in this process; nothing was queued twice.`,
+      status: "success",
+      delivered: "queued",
+      target,
+      duplicate: true,
+    };
+  }
+  // A refusal is not a fallback case: the listener knows the address is
+  // read-only (a hidden conversation), and the notes queue is agent-scoped, so
+  // falling through would put the text into whatever thread that agent runs next.
+  if (delivered === "refused") return errorResult(REFUSED_ERROR(targetWords));
 
   // Channel C: the durable queue the target drains on its next turn.
   const appended = await appendAgentNote({
@@ -249,11 +300,7 @@ export async function send_agent_message(
     ...(senderConvId ? { fromConversationId: senderConvId } : {}),
     hop,
     text,
-    clientMessageId: messageIdFor(
-      senderAgentId,
-      senderTurnId ?? `no-turn:${targetSeed}`,
-      text,
-    ),
+    clientMessageId,
   });
   if (!appended.ok) return errorResult(appended.error);
 

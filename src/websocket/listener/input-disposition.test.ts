@@ -28,7 +28,7 @@ import {
   getInputDispositionPath,
   getListenerStateDir,
 } from "./listener-state-paths";
-import { scheduleQueuePump } from "./queue";
+import { consumeQueuedTurn, scheduleQueuePump } from "./queue";
 import { setActiveRuntime } from "./runtime";
 import type { IncomingMessage, StartListenerOptions } from "./types";
 
@@ -409,6 +409,27 @@ describe("dequeue cleanup", () => {
     await waitFor(
       () => (readLedgerOrUndefined()?.entries.length ?? 0) === 0,
       "the consumed entry survived dequeue",
+    );
+    expect(readLedger().entries).toEqual([]);
+  });
+
+  test("consuming a batch retires its ledger entry on every path", async () => {
+    // `recovery.ts`, `send.ts` and `turn-approval.ts` dequeue a continuation
+    // batch through `consumeQueuedTurn` without going through the pump. If the
+    // retirement lives in `drainQueuedMessages` instead of the consume itself,
+    // those entries survive the turn and the next start replays the message a
+    // second time (`docs/51-6` §3.1 invariant C).
+    const harness = createScopedHarness();
+    const incoming = contentInput("cm-direct-consume");
+    expect((await persistInboundInput(incoming)).ok).toBe(true);
+    expect(enqueueInboundUserMessage(harness.runtime, incoming)).toBe(true);
+
+    const consumed = consumeQueuedTurn(harness.runtime);
+    expect(consumed?.queuedTurn.messages).toHaveLength(1);
+
+    await waitFor(
+      () => (readLedgerOrUndefined()?.entries.length ?? 0) === 0,
+      "a batch consumed outside the pump left its ledger entry behind",
     );
     expect(readLedger().entries).toEqual([]);
   });

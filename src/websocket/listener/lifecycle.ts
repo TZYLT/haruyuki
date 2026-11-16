@@ -550,6 +550,10 @@ export async function attachOpenListenerSocket(
       emitInitialState: false,
     },
   );
+  // `docs/51-6` §3.3: the app-server websocket accepts input through the same
+  // ledger, so it must replay on start too. Without this the ledger is
+  // write-only for every app-server run and a crash silently loses the input.
+  await replayAcknowledgedInput(runtime, transport, opts, processQueuedTurn);
 }
 
 export interface StartLocalChannelListenerOptions {
@@ -643,38 +647,13 @@ export async function startLocalChannelListenerWithHandle(
 
     // `docs/51-6` §3.3: the transport is up and the pump is available, so input
     // acknowledged by a previous process can be replayed onto the ordinary
-    // queue path. A replay failure is reported and swallowed: losing the retry
-    // is bad, but refusing to start the listener is worse.
-    if (runtime === getActiveRuntime() && !runtime.intentionallyClosed) {
-      try {
-        const replayed = await replayInputDispositions(runtime, {
-          getConversationRuntime: (agentId, conversationId) =>
-            getOrCreateScopedRuntime(runtime, agentId, conversationId),
-          enqueue: enqueueInboundUserMessageWithReason,
-          scheduleQueuePump: (conversationRuntime) =>
-            scheduleQueuePump(
-              conversationRuntime,
-              transport,
-              connectionOptions,
-              processQueuedTurn,
-            ),
-          trackListenerError,
-        });
-        if (!replayed.ok) {
-          trackListenerError(
-            "listener_input_disposition_replay_failed",
-            new Error(replayed.reason),
-            "listener_input_disposition_replay",
-          );
-        }
-      } catch (error) {
-        trackListenerError(
-          "listener_input_disposition_replay_failed",
-          error,
-          "listener_input_disposition_replay",
-        );
-      }
-    }
+    // queue path.
+    await replayAcknowledgedInput(
+      runtime,
+      transport,
+      connectionOptions,
+      processQueuedTurn,
+    );
     return {
       runtime,
       transport,
@@ -688,6 +667,73 @@ export async function startLocalChannelListenerWithHandle(
     }
     opts.onError(error instanceof Error ? error : new Error(String(error)));
     return null;
+  }
+}
+
+/**
+ * `docs/51-6` §3.3: replay input a previous process acknowledged but never
+ * consumed onto the ordinary queue path.
+ *
+ * Call it once per runtime, after its transport is up and the pump can be
+ * scheduled. Every start path must reach it — `attachOpenListenerSocket` (the
+ * app-server websocket) and `startLocalChannelListenerWithHandle` (TUI, cron,
+ * OpenAI bridge) both own a listener that accepts input, so leaving one path
+ * without a replay makes the durable ledger write-only there and silently drops
+ * every message that process crashed on. A replay failure is reported and
+ * swallowed: losing the retry is bad, refusing to start the listener is worse.
+ *
+ * The guard below is per runtime because the app-server attaches a new socket to
+ * one long-lived runtime on every reconnect; a replay per attach would re-read
+ * the document each time and could re-enqueue input whose first enqueue had not
+ * been consumed yet. It is keyed by runtime identity, so a fresh runtime replays
+ * again and a collected one costs nothing. It is released when the attempt
+ * throws or reports `ok: false`, so a future reconnect still retries instead of
+ * letting one transient failure disable replay for the runtime's whole life.
+ */
+const replayedRuntimes = new WeakSet<ListenerRuntime>();
+
+export async function replayAcknowledgedInput(
+  runtime: ListenerRuntime,
+  transport: ListenerTransport,
+  options: StartListenerOptions,
+  processQueuedTurn: ProcessQueuedTurn,
+): Promise<void> {
+  if (runtime !== getActiveRuntime() || runtime.intentionallyClosed) return;
+  if (replayedRuntimes.has(runtime)) return;
+  replayedRuntimes.add(runtime);
+  const releaseForRetry = (): void => {
+    replayedRuntimes.delete(runtime);
+  };
+  try {
+    const replayed = await replayInputDispositions(runtime, {
+      getConversationRuntime: (agentId, conversationId) =>
+        getOrCreateScopedRuntime(runtime, agentId, conversationId),
+      enqueue: enqueueInboundUserMessageWithReason,
+      scheduleQueuePump: (conversationRuntime) =>
+        scheduleQueuePump(
+          conversationRuntime,
+          transport,
+          options,
+          processQueuedTurn,
+        ),
+      trackListenerError,
+    });
+    if (!replayed.ok) {
+      // `kept` entries are still on disk, so this attempt did not settle them.
+      releaseForRetry();
+      trackListenerError(
+        "listener_input_disposition_replay_failed",
+        new Error(replayed.reason),
+        "listener_input_disposition_replay",
+      );
+    }
+  } catch (error) {
+    releaseForRetry();
+    trackListenerError(
+      "listener_input_disposition_replay_failed",
+      error,
+      "listener_input_disposition_replay",
+    );
   }
 }
 

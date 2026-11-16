@@ -9,20 +9,17 @@
  * stay out: a note is opaque to this module.
  *
  * Failure policy (load-bearing): a corrupt line is skipped with a debug line, an
- * unreadable or missing file is an empty queue, and an append is one write so two
- * writers cannot interleave half a line. Layer: `agent/` — imports `utils/`.
+ * unreadable or missing file is an empty queue, an append is one write so two
+ * writers cannot interleave half a line, and a rewrite that cannot rename is
+ * thrown to the caller instead of falling back to an in-place write. Layer:
+ * `agent/` — imports `utils/`.
  */
 
-import {
-  appendFile,
-  mkdir,
-  readFile,
-  rename,
-  writeFile,
-} from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { appHomePath } from "@/utils/app-paths";
 import { debugWarn } from "@/utils/debug";
+import { renameAsyncWithRetry } from "@/utils/rename-sync-with-retry";
 
 /** Which queue a path belongs to. `agent` is the cross-agent message queue. */
 export type NotesKind = "agent" | "dream";
@@ -126,10 +123,13 @@ export async function readNoteLines<T>(
 }
 
 /**
- * Replace the whole file with `records`, through a temp file + rename. Windows
- * refuses a rename over an existing file in some states, so the direct write is
- * the documented fallback (the usage ledger does the same); a crash then leaves
- * either the old file or a complete one, never a truncated one.
+ * Replace the whole file with `records`, through a temp file + rename. The
+ * rename goes through `renameAsyncWithRetry`, which retries only the Windows
+ * sharing violations a freshly written temp file can hit; when it still fails
+ * the error propagates, because the one thing that must never happen here is
+ * rewriting the live file in place — a crash mid-write would leave a truncated
+ * queue. Callers decide whether a failed rewrite is fatal (C-07's decision, same
+ * as the usage ledger and the notification history store).
  */
 export async function rewriteNoteLines(
   path: string,
@@ -142,9 +142,5 @@ export async function rewriteNoteLines(
   await mkdir(dirname(path), { recursive: true });
   const tempPath = `${path}.tmp`;
   await writeFile(tempPath, body, "utf8");
-  try {
-    await rename(tempPath, path);
-  } catch {
-    await writeFile(path, body, "utf8");
-  }
+  await renameAsyncWithRetry(tempPath, path);
 }

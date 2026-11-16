@@ -376,6 +376,27 @@ describe("replayInputDispositions", () => {
     expect(existsSync(foreign)).toBe(true);
     expect(existsSync(wrongSuffix)).toBe(true);
   });
+
+  test("an orphaned pending-tool-calls temp is swept too", async () => {
+    // §2 lists `.pending-tool-calls.<pid>.<rand>.tmp` as a temp class the
+    // startup sweep recognises. `writeLinesAtomically` leaves one behind when a
+    // crash or a failed rename interrupts the rewrite, and nothing else ever
+    // removes it, so the directory grew one file per occurrence.
+    const directory = getListenerStateDir();
+    mkdirSync(directory, { recursive: true });
+    const stale = join(directory, ".pending-tool-calls.jsonl.1.stale.tmp");
+    const fresh = join(directory, ".pending-tool-calls.jsonl.2.fresh.tmp");
+    writeFileSync(stale, "x");
+    writeFileSync(fresh, "x");
+    const old = new Date(Date.now() - 25 * 60 * 60 * 1_000);
+    utimesSync(stale, old, old);
+    const harness = createReplayHarness();
+
+    await replayInputDispositions(harness.listener, harness.deps);
+
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(fresh)).toBe(true);
+  });
 });
 
 describe("crash matrix rows for input-disposition", () => {
@@ -424,5 +445,38 @@ describe("crash matrix rows for input-disposition", () => {
 describe("cleanupStaleInputDispositionTemps", () => {
   test("a missing state directory is not an error", () => {
     expect(cleanupStaleInputDispositionTemps()).toBe(0);
+  });
+});
+
+describe("replay preserves the turn envelope", () => {
+  test("a replayed process-owned turn keeps the flags it was accepted with", async () => {
+    // The OpenAI HTTP bridge queues `noCoalesce` + `processOwnedTurn` turns and
+    // settles them from in-process observers. A replay that keeps only
+    // `messages` drops both flags: `resolveQueuePumpTransport` then looks for a
+    // subscriber that never attaches and the HTTP request hangs, and a
+    // coalesced batch strands the second observer.
+    const incoming = {
+      ...contentInput("conv-replay", "cm-http"),
+      noCoalesce: true,
+      processOwnedTurn: true,
+      excludeInteractiveTools: true,
+      responseFormat: { type: "json_object" },
+    } as IncomingMessage;
+    expect((await persistInboundInput(incoming)).ok).toBe(true);
+    const harness = createReplayHarness();
+
+    await replayInputDispositions(harness.listener, harness.deps);
+
+    const scoped = harness.pumped[0];
+    expect(scoped).toBeDefined();
+    const replayed = scoped
+      ? [...scoped.queuedMessagesByItemId.values()][0]
+      : null;
+    expect(replayed).toMatchObject({
+      noCoalesce: true,
+      processOwnedTurn: true,
+      excludeInteractiveTools: true,
+      responseFormat: { type: "json_object" },
+    });
   });
 });

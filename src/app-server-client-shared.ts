@@ -209,6 +209,28 @@ function onceSocketEvent(
   type: string,
   listener: (event: unknown) => void,
 ): () => void {
+  // Prefer a detachable `on`/`off` pair over `once`. `ws` implements `once`
+  // through its EventTarget shim, and under Bun that shim raises
+  // `ERR_UNHANDLED_ERROR` for an `error` listener registered with
+  // `{ once: true }` — the error is delivered, the listener removes itself, and
+  // the shim then treats the event as unhandled and throws from a later tick. A
+  // manual one-shot does the same job with no runtime-specific behaviour.
+  if (socket.on) {
+    const wrapped = (event: unknown) => {
+      socket.off?.(type, wrapped);
+      listener(event);
+    };
+    socket.on(type, wrapped);
+    return () => socket.off?.(type, wrapped);
+  }
+  if (socket.addEventListener && socket.removeEventListener) {
+    const wrapped = (event: unknown) => {
+      socket.removeEventListener?.(type, wrapped);
+      listener(event);
+    };
+    socket.addEventListener(type, wrapped);
+    return () => socket.removeEventListener?.(type, wrapped);
+  }
   if (socket.once) {
     socket.once(type, listener);
     return () => socket.off?.(type, listener);
@@ -234,6 +256,26 @@ interface UpgradeResponseLike {
 
 interface UpgradeRequestLike {
   abort?: () => void;
+}
+
+/**
+ * Renders a socket error for a human. A DOM-shaped `ErrorEvent` (Bun delivers
+ * one, and `ws` does under Bun) stringifies to `[object ErrorEvent]`, which
+ * discards the only useful part; unwrap `message`/`error` instead so the
+ * failure still names what went wrong.
+ */
+function describeSocketError(event: unknown): string {
+  if (typeof event === "string") return event;
+  const record = (event ?? {}) as {
+    message?: unknown;
+    error?: unknown;
+    type?: unknown;
+  };
+  const inner = record.error ?? record.message;
+  if (typeof inner === "string" && inner.length > 0) return inner;
+  if (inner instanceof Error && inner.message) return inner.message;
+  if (event instanceof Error) return event.message;
+  return String(event);
 }
 
 function unexpectedResponseError(statusCode: number, body: string): Error {
@@ -318,7 +360,9 @@ export function waitForSocketOpen(socket: AppServerSocketLike): Promise<void> {
       onceSocketEvent(socket, "open", () => settle()),
       onceSocketEvent(socket, "error", (event) =>
         settle(
-          new Error(`App-server WebSocket failed to open: ${String(event)}`),
+          new Error(
+            `App-server WebSocket failed to open: ${describeSocketError(event)}`,
+          ),
         ),
       ),
       // A server may close a pending upgrade without an `error` or a

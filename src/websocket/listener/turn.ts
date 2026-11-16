@@ -487,15 +487,23 @@ async function handleIncomingMessageInner(
 
           try {
             const agent = await getBackend().retrieveAgent(agentId || "");
+            // A swallowed read reports "nothing pending" and would send the retry
+            // with every unresolved denial silently dropped.
             const { pendingApprovals: existingApprovals } =
-              await getResumeDataFromBackend(agent, requestedConversationId);
+              await getResumeDataFromBackend(agent, requestedConversationId, {
+                includeMessageHistory: false,
+                throwOnReadError: true,
+              });
             turnInput = rebuildTurnInputWithFreshDenials(
               turnInput,
               existingApprovals ?? [],
               STALE_APPROVAL_RECOVERY_DENIAL_REASON,
             );
-          } catch {
-            turnInput = rebuildTurnInputWithFreshDenials(turnInput, [], "");
+          } catch (error) {
+            // A stale lease emits nothing; a live one fails the turn instead of
+            // retrying on an input whose denials we could not resolve.
+            if (finishIfInterrupted(lastRunId || runtime.activeRunId)) break;
+            throw error;
           }
           if (finishIfInterrupted(lastRunId || runtime.activeRunId)) {
             break;

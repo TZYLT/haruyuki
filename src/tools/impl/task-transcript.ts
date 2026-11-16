@@ -129,8 +129,16 @@ interface TaskEventLogState {
 /**
  * Per-event-log-file state: sequence counter, duplicate-frame guard, tool-name
  * lookup, and the byte budget, keyed by the `.jsonl` path.
+ *
+ * Bounded: a process that runs tasks all day would otherwise keep one entry per
+ * task it has ever written, forever. The map is a true LRU — every recorded
+ * event re-inserts its own entry — so the entry evicted first is the log that
+ * has gone longest without a write, which is a finished task, not a live one.
  */
 const taskEventLogStates = new Map<string, TaskEventLogState>();
+
+/** How many event logs one process remembers the state of. */
+export const MAX_TRACKED_EVENT_LOGS = 512;
 
 let taskEventsMaxBytesOverride: number | undefined;
 
@@ -140,6 +148,16 @@ let taskEventsMaxBytesOverride: number | undefined;
  */
 export function __setTaskEventsMaxBytesForTest(n: number | undefined): void {
   taskEventsMaxBytesOverride = n;
+}
+
+/** Test-only view of how many event logs this process is tracking. */
+export function __trackedTaskEventLogCountForTest(): number {
+  return taskEventLogStates.size;
+}
+
+/** Test-only reset so one case's state cannot leak into the next. */
+export function __clearTaskEventLogStatesForTest(): void {
+  taskEventLogStates.clear();
 }
 
 /**
@@ -219,16 +237,24 @@ function taskEventsMaxBytes(): number {
 }
 
 function getTaskEventLogState(eventsFile: string): TaskEventLogState {
-  let state = taskEventLogStates.get(eventsFile);
-  if (!state) {
-    state = {
-      seq: 0,
-      seen: new Set<string>(),
-      toolNames: new Map<string, string>(),
-      bytes: 0,
-      full: false,
-    };
-    taskEventLogStates.set(eventsFile, state);
+  const existing = taskEventLogStates.get(eventsFile);
+  if (existing) {
+    // Re-insert so Map iteration order stays least-recently-written first.
+    taskEventLogStates.delete(eventsFile);
+    taskEventLogStates.set(eventsFile, existing);
+    return existing;
+  }
+  const state: TaskEventLogState = {
+    seq: 0,
+    seen: new Set<string>(),
+    toolNames: new Map<string, string>(),
+    bytes: 0,
+    full: false,
+  };
+  taskEventLogStates.set(eventsFile, state);
+  if (taskEventLogStates.size > MAX_TRACKED_EVENT_LOGS) {
+    const oldest = taskEventLogStates.keys().next();
+    if (!oldest.done) taskEventLogStates.delete(oldest.value);
   }
   return state;
 }

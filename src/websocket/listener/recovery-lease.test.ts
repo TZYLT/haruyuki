@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import { STALE_APPROVAL_RECOVERY_DENIAL_REASON } from "@/agent/turn-recovery-policy";
+import { telemetry } from "@/telemetry";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import { createRuntime } from "./lifecycle";
@@ -254,5 +255,106 @@ describe("recovered approval lease boundaries", () => {
       stop_reason: "error",
     });
     expect(terminal).not.toHaveProperty("error");
+  });
+});
+
+describe("recovered continuation spend ownership", () => {
+  /**
+   * `processTurn` runs the turn that owns the spend and writes its ledger row.
+   * A throw *before* it (queue consume, correlation, hydration, the tool-call
+   * records) finishes the turn with `error` and leaves no row — a silently
+   * unbilled turn. Inventing a row in the outer catch would bill a turn the
+   * owner never ran, so the gap is reported instead, and only when the owner
+   * really did not start.
+   */
+  test("a throw before the turn owner starts reports an unowned spend", async () => {
+    const runtime = getOrCreateScopedRuntime(
+      createRuntime(),
+      "agent-1",
+      "conv-1",
+    );
+    runtime.recoveredApprovalState = createRecoveredState();
+    const errors: string[] = [];
+    const original = telemetry.trackError.bind(telemetry);
+    const spy = mock((...callArgs: Parameters<typeof telemetry.trackError>) => {
+      errors.push(String(callArgs[0]));
+      return original(...callArgs);
+    });
+    telemetry.trackError = spy as never;
+
+    try {
+      await expect(
+        startRecoveredApprovalContinuation(
+          runtime,
+          createTransport([]),
+          async () => {
+            // Never reached: hydration throws first.
+            throw new Error("owner must not run");
+          },
+          {
+            dependencies: {
+              ensureSecretsHydrated: async () => {
+                throw new Error("secrets unavailable");
+              },
+              prepareToolExecutionContext: async () =>
+                createPreparedToolContext(),
+              executeApprovalBatch: async () => createDenialResults(),
+            },
+          },
+        ),
+      ).rejects.toThrow("secrets unavailable");
+    } finally {
+      telemetry.trackError = original as never;
+    }
+
+    expect(errors).toContain("listener_recovered_turn_spend_unowned");
+  });
+
+  test("a turn that reached its owner is not reported as unowned", async () => {
+    const runtime = getOrCreateScopedRuntime(
+      createRuntime(),
+      "agent-1",
+      "conv-1",
+    );
+    runtime.recoveredApprovalState = createRecoveredState();
+    const errors: string[] = [];
+    const original = telemetry.trackError.bind(telemetry);
+    telemetry.trackError = mock(
+      (...callArgs: Parameters<typeof telemetry.trackError>) => {
+        errors.push(String(callArgs[0]));
+        return original(...callArgs);
+      },
+    ) as never;
+
+    try {
+      await startRecoveredApprovalContinuation(
+        runtime,
+        createTransport([]),
+        async (
+          _message,
+          _socket,
+          ownerRuntime,
+          _onStatusChange,
+          _connectionId,
+          _batchId,
+          turnLease,
+        ) => {
+          if (turnLease)
+            ownerRuntime.turnLifecycle.finish(turnLease, "end_turn");
+        },
+        {
+          dependencies: {
+            ensureSecretsHydrated: async () => {},
+            prepareToolExecutionContext: async () =>
+              createPreparedToolContext(),
+            executeApprovalBatch: async () => createDenialResults(),
+          },
+        },
+      );
+    } finally {
+      telemetry.trackError = original as never;
+    }
+
+    expect(errors).not.toContain("listener_recovered_turn_spend_unowned");
   });
 });

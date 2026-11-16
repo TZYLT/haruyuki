@@ -1,10 +1,11 @@
-import { appendFile, mkdir, rename, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type {
   WriteFileCommand,
   WriteFileResponseMessage,
 } from "@/types/file-write-protocol";
 import { resolveHomeDir } from "@/utils/app-paths";
+import { renameAsyncWithRetry } from "@/utils/rename-sync-with-retry";
 import { readUtf8TextStrict } from "@/utils/text-files";
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -16,7 +17,23 @@ const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
  */
 export function resolveBinaryWritePath(target: string): string {
   if (target === "~" || target.startsWith("~/")) {
-    return path.join(resolveHomeDir(), target.slice(1));
+    const home = resolveHomeDir();
+    const expanded = path.join(home, target.slice(1));
+    // `path.join` collapses `..` *before* the result is known, so `~/../x`
+    // would land outside the home directory. Re-check containment instead of
+    // trusting the join — and compare with `path.relative` rather than a
+    // `startsWith(home)` prefix, which would accept the sibling `/home/x-evil`
+    // for the home `/home`. Match whole segments so a legitimate `~/..notes`
+    // file is not mistaken for a traversal.
+    const relative = path.relative(home, expanded);
+    const escapes =
+      relative === ".." ||
+      relative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relative);
+    if (escapes) {
+      throw new Error(`write_file path "${target}" escapes the home directory`);
+    }
+    return expanded;
   }
   if (!path.isAbsolute(target)) {
     throw new Error("write_file requires an absolute path or a ~/ path");
@@ -50,6 +67,10 @@ export async function writeBase64File(params: {
   content: string;
   append?: boolean;
   move_to?: string;
+  /** Test seam: the platform whose sharing-violation retry rules apply. */
+  platform?: NodeJS.Platform;
+  /** Test seam: the rename used to publish `move_to`. */
+  rename?: (source: string, destination: string) => Promise<void>;
 }): Promise<{ path: string; bytesWritten: number }> {
   const bytes = decodeBase64Content(params.content);
   const target = resolveBinaryWritePath(params.path);
@@ -72,7 +93,15 @@ export async function writeBase64File(params: {
   }
 
   await mkdir(path.dirname(destination), { recursive: true });
-  await rename(target, destination);
+  // `rename` is how the destination is published, so a transient Windows
+  // sharing violation (antivirus or an indexer holding the temp file) would
+  // otherwise fail a write that has already fully landed on disk.
+  await renameAsyncWithRetry(
+    target,
+    destination,
+    params.platform,
+    params.rename,
+  );
   return { path: destination, bytesWritten: bytes.length };
 }
 

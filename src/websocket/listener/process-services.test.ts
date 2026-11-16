@@ -147,11 +147,14 @@ describe("channel A delivery through the listener", () => {
       HIDDEN_CONVERSATION,
     );
 
+    // `refused`, not `unavailable`: the caller must not fall back to the
+    // agent-scoped notes queue, which would reach this agent's next ordinary
+    // thread — the write path a hidden conversation is supposed to have none of.
     expect(
       await deliverAgentMessage(
         message({ conversationId: HIDDEN_CONVERSATION }),
       ),
-    ).toBe("unavailable");
+    ).toBe("refused");
     expect(scoped.queueRuntime.items).toEqual([]);
   });
 

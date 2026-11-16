@@ -237,10 +237,9 @@ describe("readLocalTranscriptTailWindow byte budget", () => {
     expect(result.messages.length).toBeLessThan(rowCount);
     expect(result.messages.length).toBeGreaterThan(0);
     expect(result.headBytes).toBeGreaterThan(0);
-    const returnedIds = new Set(result.messages.map((message) => message.id));
-    expect(result.liveInContextIds).toEqual(
-      result.liveInContextIds.filter((id) => returnedIds.has(id)),
-    );
+    // A partial window has not seen the older rows, so it reports the caller's
+    // list unchanged: the ids it lacks are unknown, not gone.
+    expect(result.liveInContextIds).toHaveLength(rowCount);
   });
 
   test("an empty in-context list keeps the window rows by default", async () => {
@@ -327,7 +326,43 @@ describe("readLocalTranscriptTailWindow byte budget", () => {
     );
 
     expect(result.reachedStart).toBe(false);
-    expect(result.bytesRead).toBe(JSONL_READ_CHUNK_BYTES);
+    // 1000 tokens × 8 bytes/token is smaller than the 64 KB opening window, so
+    // the budget is what bounds the read — the opening window is a ceiling too.
+    expect(result.bytesRead).toBe(1000 * 8);
+    expect(result.bytesRead).toBeLessThan(JSONL_READ_CHUNK_BYTES);
     expect(result.bytesRead).toBeLessThan(statSync(path).size);
+  });
+});
+
+describe("a budget-limited tail window never declares a live message dead", () => {
+  test("keeps every in-context id when the window stopped short of the file start", async () => {
+    const rowCount = 400;
+    const path = await writeJsonl(
+      Array.from({ length: rowCount }, (_, index) =>
+        messageRow(index, "x".repeat(1000)),
+      ),
+    );
+    const maxTailBytes = 128 * 1024;
+    const activeMessageIds = Array.from(
+      { length: rowCount },
+      (_, index) => `msg-${index}`,
+    );
+
+    const result = readLocalTranscriptTailWindow(
+      path,
+      LOCAL_TRANSCRIPT_MESSAGE_FORMAT,
+      activeMessageIds,
+      rowCount,
+      directoryOf(path),
+      directoryOf(path),
+      { maxTailBytes },
+    );
+
+    // The window is genuinely partial, so it cannot know that an older row is
+    // missing: dropping its id would tell the store the message left context.
+    expect(result.reachedStart).toBe(false);
+    expect(result.messages.length).toBeGreaterThan(0);
+    expect(result.messages.length).toBeLessThan(rowCount);
+    expect(result.liveInContextIds).toEqual(activeMessageIds);
   });
 });

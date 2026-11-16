@@ -8,6 +8,7 @@ import type { TaskNotificationQueueItem } from "@/queue/queue-runtime";
 import { subscribeToBackgroundProcessState } from "@/tools/impl/process_manager";
 import {
   type AgentMessageDelivery,
+  clearDeliveredAgentMessages,
   setAgentMessageDeliverer,
 } from "@/utils/agent-message-delivery";
 import { setMessageQueueAdder } from "@/utils/message-queue-bridge";
@@ -142,13 +143,14 @@ export function installProcessEventRouting(params: {
   // conversation runtime in *this* listener gets its message queued for a turn.
   // No runtime means `unavailable` — a message must never bring a runtime (and
   // therefore a conversation) into existence, and a hidden conversation is
-  // refused even if one exists. The notes queue (channel C) is the fallback.
+  // `refused` rather than `unavailable`: the notes queue is agent-scoped, so
+  // falling back to it would deliver into a hidden thread's agent anyway.
   setAgentMessageDeliverer(async (message) => {
     if (
       message.conversationId !== undefined &&
       (await isHiddenConversation(message.conversationId))
     ) {
-      return "unavailable";
+      return "refused";
     }
     const targetRuntime = getConversationRuntime(
       runtime,
@@ -187,6 +189,9 @@ export function clearProcessServices(runtime: ListenerRuntime): void {
   runtime._unsubscribeBackgroundProcessState = undefined;
   setMessageQueueAdder(null);
   setAgentMessageDeliverer(null);
+  // The remembered send keys describe a listener that is no longer running: a
+  // fresh one has delivered nothing, so a send must not be mistaken for a retry.
+  clearDeliveredAgentMessages();
   stopCronScheduler();
   clearRuntimeTimers(runtime);
   runtime.processServicesStarted = false;

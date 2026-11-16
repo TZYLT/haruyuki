@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type WebSocket from "ws";
@@ -79,6 +86,37 @@ describe("listener base64 write_file", () => {
       expect(() => resolveBinaryWritePath("")).toThrow(
         "write_file requires an absolute path or a ~/ path",
       );
+    });
+
+    test("rejects ~/ paths that climb out of the home directory", async () => {
+      const home = await tempRoot("letta-write-file-home-");
+      process.env.HOME = home;
+
+      // `path.join` collapses `..` silently, so `~/../x` used to land beside
+      // the home directory instead of inside it.
+      expect(() => resolveBinaryWritePath("~/../x.bin")).toThrow(
+        'write_file path "~/../x.bin" escapes the home directory',
+      );
+      expect(() => resolveBinaryWritePath("~/../../etc/x")).toThrow(
+        "escapes the home directory",
+      );
+      // A `..` that stays inside the home directory is still a valid target.
+      expect(resolveBinaryWritePath("~/a/../b.bin")).toBe(join(home, "b.bin"));
+      // A filename that merely starts with two dots is not a traversal.
+      expect(resolveBinaryWritePath("~/..notes")).toBe(join(home, "..notes"));
+    });
+
+    test("does not confuse a sibling directory with a home prefix", async () => {
+      const parent = await tempRoot("letta-write-file-home-");
+      const home = join(parent, "home");
+      const sibling = join(parent, "home-evil");
+      process.env.HOME = home;
+
+      // A `startsWith(home)` prefix check would wrongly accept `home-evil`.
+      expect(() => resolveBinaryWritePath("~/../home-evil/x.bin")).toThrow(
+        "escapes the home directory",
+      );
+      expect(sibling.startsWith(home)).toBe(true);
     });
   });
 
@@ -163,6 +201,58 @@ describe("listener base64 write_file", () => {
 
       expect(published.path).toBe(target);
       expect(await readFile(target, "utf8")).toBe("new");
+    });
+
+    test("retries a Windows sharing violation when publishing move_to", async () => {
+      const root = await tempRoot();
+      const partial = join(root, "retry.bin.partial");
+      const target = join(root, "retry.bin");
+
+      let attempts = 0;
+      const flaky = async (source: string, destination: string) => {
+        attempts += 1;
+        // Antivirus/indexer hold on the fresh temp file, twice, then release.
+        if (attempts <= 2) {
+          throw Object.assign(new Error("EPERM: operation not permitted"), {
+            code: "EPERM",
+          });
+        }
+        await rename(source, destination);
+      };
+
+      const published = await writeBase64File({
+        path: partial,
+        content: Buffer.from([7]).toString("base64"),
+        move_to: target,
+        platform: "win32",
+        rename: flaky,
+      });
+
+      expect(attempts).toBe(3);
+      expect(published).toEqual({ path: target, bytesWritten: 1 });
+      expect(await readFile(target)).toEqual(Buffer.from([7]));
+    });
+
+    test("does not retry the same violation on a non-Windows platform", async () => {
+      const root = await tempRoot();
+      const partial = join(root, "no-retry.bin.partial");
+      const target = join(root, "no-retry.bin");
+
+      const alwaysBusy = async () => {
+        throw Object.assign(new Error("EBUSY: resource busy"), {
+          code: "EBUSY",
+        });
+      };
+
+      await expect(
+        writeBase64File({
+          path: partial,
+          content: Buffer.from([1]).toString("base64"),
+          move_to: target,
+          platform: "linux",
+          rename: alwaysBusy,
+        }),
+      ).rejects.toThrow("EBUSY");
     });
 
     test("writes ~/ paths under the home directory", async () => {

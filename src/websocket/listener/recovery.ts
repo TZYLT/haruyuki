@@ -15,6 +15,7 @@ import {
 import { getBackend } from "@/backend";
 import { createBuffers } from "@/cli/helpers/accumulator";
 import { drainStreamWithResume } from "@/cli/helpers/stream";
+import { trackBoundaryError } from "@/telemetry/error-reporting";
 import { prepareToolExecutionContextForScope } from "@/tools/toolset";
 import type { StopReasonType, StreamDelta } from "@/types/protocol_v2";
 import { normalizeCloudRetryWireMessage } from "./cloud-retry-message";
@@ -519,6 +520,12 @@ async function executeRecoveredApprovalContinuation(params: {
     conversation_id: recovered.conversationId,
   } as const;
   let continuationFinalized = false;
+  // `processTurn` runs the turn that owns the spend and writes its ledger row.
+  // An exception *before* it throws (queue consume, correlation, hydration, the
+  // tool-call records) therefore leaves a turn that finished with `error` and no
+  // row at all. This is not double-billing to fix here — the owner never ran —
+  // so the gap is reported instead of guessed at.
+  let spendOwnerStarted = false;
 
   try {
     const approvedDecisions = decisions.filter(
@@ -723,6 +730,7 @@ async function executeRecoveredApprovalContinuation(params: {
       return;
     }
 
+    spendOwnerStarted = true;
     await processTurn(
       {
         type: "message",
@@ -776,7 +784,18 @@ async function executeRecoveredApprovalContinuation(params: {
       // owns the spend, and that owner's finalizer writes its row. This branch
       // only exists for an owner that exited without one, so there is nothing
       // left to bill without double-writing the same turn.
-      ledgerUsage: () => {},
+      //
+      // When the throw happened *before* the owner started, no row exists and
+      // inventing one here would bill a turn the owner never got to run.
+      ledgerUsage: () => {
+        if (spendOwnerStarted) return;
+        trackBoundaryError({
+          errorType: "listener_recovered_turn_spend_unowned",
+          error,
+          context: "listener_recovered_approval_continuation",
+          runId: turnId,
+        });
+      },
     });
     throw error;
   }

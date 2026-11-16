@@ -209,6 +209,59 @@ describe("script monitor", () => {
     expect(harness.finished).toHaveLength(1);
   });
 
+  test("a launch-time throw releases the retained tool context", async () => {
+    const harness = createHarness();
+    // `createScope` throwing was the only failure the retention release covered;
+    // the output-file step runs after `retainToolContext` too, and a full disk
+    // there used to strand the turn's tool snapshot forever.
+    const contextId = "ctx-script-launch-fail";
+    const released: string[] = [];
+    await expect(
+      start(
+        harness,
+        createDeps({
+          releaseToolContext: (id) => released.push(id),
+          createOutputFile: () => {
+            throw new Error("ENOSPC: no space left on device");
+          },
+        }),
+        { persistent: true, timeout_ms: 0 },
+        contextId,
+      ),
+    ).rejects.toThrow("ENOSPC");
+
+    expect(isToolContextRetained(contextId)).toBe(false);
+    // Nothing was deferred, so no releaser ran; the holder count is what leaked.
+    expect(released).toEqual([]);
+  });
+
+  test("a launch-time throw after a deferred release still stops retaining", async () => {
+    const harness = createHarness();
+    const contextId = "ctx-script-launch-fail-deferred";
+    const released: string[] = [];
+    // The turn ends while `createOutputFile` is failing, so the release is
+    // deferred; the failed launch must still let it through.
+    let deferred = false;
+    await expect(
+      start(
+        harness,
+        createDeps({
+          releaseToolContext: (id) => released.push(id),
+          createOutputFile: () => {
+            deferred = deferToolContextRelease(contextId);
+            throw new Error("ENOSPC: no space left on device");
+          },
+        }),
+        { persistent: true, timeout_ms: 0 },
+        contextId,
+      ),
+    ).rejects.toThrow("ENOSPC");
+
+    expect(deferred).toBe(true);
+    expect(isToolContextRetained(contextId)).toBe(false);
+    expect(released).toEqual([contextId]);
+  });
+
   test("TaskStop rejects the pending sleep and releases the tool context", async () => {
     const harness = createHarness();
     const contextId = "ctx-script-abort";

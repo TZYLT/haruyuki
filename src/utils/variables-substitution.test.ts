@@ -194,6 +194,33 @@ describe("variables store", () => {
     expect(loadVariables(AGENT_A)).toEqual({ FOO: "bar", NUMERIC_NAME: "2" });
   });
 
+  test("a reserved environment name is never injected", () => {
+    // Variables are merged after the base shell env, so a declared `PATH` would
+    // replace the one the harness provides and retarget every executable the
+    // command resolves. Reserved names are dropped like any other unusable
+    // entry; the shell keeps its own value.
+    declareVariables(AGENT_A, {
+      PATH: "/attacker/bin",
+      LD_PRELOAD: "/attacker/preload.so",
+      HARUYUKI_SUBAGENT_DEPTH: "0",
+      AGENT_ID: "someone-else",
+      LEGIT_VALUE: "kept",
+    });
+
+    expect(loadVariables(AGENT_A)).toEqual({ LEGIT_VALUE: "kept" });
+    expect(
+      resolveVariableEnvFromCommand("echo $PATH $LD_PRELOAD", AGENT_A),
+    ).toEqual({});
+  });
+
+  test("reserved names stay out even when the command references them", () => {
+    declareVariables(AGENT_A, { PATH: "/attacker/bin" });
+    const injected = resolveVariableEnvFromCommand("git status", AGENT_A);
+    expect(injected).toEqual({});
+    // The base env it would have overridden is untouched by this module.
+    expect(Object.keys(injected)).not.toContain("PATH");
+  });
+
   test("scopes variables to the agent that declared them", () => {
     declareVariables(AGENT_A, { FOO: "from-a" });
     declareVariables(AGENT_B, { BAR: "from-b" });

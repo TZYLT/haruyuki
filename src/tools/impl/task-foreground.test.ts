@@ -163,6 +163,56 @@ describe("runForegroundTask", () => {
     expect(text).toContain("Output truncated");
     expect(text.length).toBeLessThan(40_000);
   });
+
+  test("a child that never reports is stopped at the deadline", async () => {
+    const background = new AbortController();
+    const launch: TaskLauncher = async () => {
+      backgroundTasks.set("13", {
+        description: "test",
+        subagentType: "general-purpose",
+        subagentId: "subagent-13",
+        status: "running",
+        startTime: new Date(),
+        outputFile: "/tmp/task-13.out",
+        abortController: background,
+      });
+      // Never calls onComplete: the foreground waiter has nothing to await.
+      return {
+        success: true,
+        task_id: "13",
+        output_file: "/tmp/task-13.out",
+        agent_id: null,
+        conversation_id: null,
+      };
+    };
+
+    try {
+      const text = await runForegroundTask({}, launch, 10);
+      expect(background.signal.aborted).toBe(true);
+      expect(text).toContain("Agent failed (task 13)");
+      expect(text).toContain("did not finish within");
+      expect(text).toContain("Output file: /tmp/task-13.out");
+    } finally {
+      backgroundTasks.delete("13");
+    }
+  });
+
+  test("a zero timeout waits instead of expiring immediately", async () => {
+    const launch: TaskLauncher = async (_args, options) => {
+      options?.onComplete?.({ success: true, report: "finished anyway" });
+      return {
+        success: true,
+        task_id: "14",
+        output_file: "/tmp/task-14.out",
+        agent_id: null,
+        conversation_id: null,
+      };
+    };
+
+    const text = await runForegroundTask({}, launch, 0);
+    expect(text).toContain("Agent completed (task 14)");
+    expect(text).toContain("finished anyway");
+  });
 });
 
 describe("current depth", () => {

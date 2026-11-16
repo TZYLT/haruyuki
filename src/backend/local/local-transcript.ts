@@ -724,7 +724,7 @@ export function readLocalTranscriptTailWindow(
     options.contextWindowLimit,
     options.maxTailBytes,
   );
-  let maxBytes = LOCAL_TRANSCRIPT_MIN_TAIL_BYTES;
+  let maxBytes = Math.min(LOCAL_TRANSCRIPT_MIN_TAIL_BYTES, byteBudget);
   for (;;) {
     const tail = readJsonlFileSuffix<unknown>(messagesPath, maxBytes);
     let result = localTranscriptTailMessages(
@@ -752,6 +752,13 @@ export function readLocalTranscriptTailWindow(
         );
       }
       const returnedIds = new Set(result.messages.map((message) => message.id));
+      // An id may only be reported dead once the read could have seen its row:
+      // the window reached the first row, or it holds every active message. A
+      // window that stopped at the byte budget has read only the tail, so the
+      // ids it lacks are unknown rather than gone — dropping them here would
+      // rewrite `in_context_message_ids` without their messages for good.
+      const windowSawEveryRow =
+        tail.reachedStart || found >= targetCount || emptyList;
       return {
         ...result,
         reachedStart: tail.reachedStart,
@@ -759,7 +766,9 @@ export function readLocalTranscriptTailWindow(
         // Everything before the first parsed row, including the partial line
         // the suffix skipped.
         headBytes: tail.startOffset,
-        liveInContextIds: inContext.filter((id) => returnedIds.has(id)),
+        liveInContextIds: windowSawEveryRow
+          ? inContext.filter((id) => returnedIds.has(id))
+          : [...inContext],
         emptyListMode: emptyList ? emptyListMode : null,
       };
     }

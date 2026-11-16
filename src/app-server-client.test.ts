@@ -426,6 +426,57 @@ describe("app-server client", () => {
     }
   });
 
+  test("reports a DOM-shaped ErrorEvent by its message, not as [object ...]", async () => {
+    const socket = new FakeSocket("ws://127.0.0.1:4500/ws");
+    const opening = waitForSocketOpen(socket);
+
+    // Bun delivers an ErrorEvent for a refused upgrade; `String(event)` on it
+    // is "[object ErrorEvent]", which hides the only useful part.
+    socket.emit(
+      "error",
+      Object.assign(new Event("error"), {
+        error: new Error("WebSocket connection to 'ws://x/ws' failed"),
+      }),
+    );
+
+    await expect(opening).rejects.toThrow(
+      "App-server WebSocket failed to open: WebSocket connection to 'ws://x/ws' failed",
+    );
+    expect(socket.listenerCount("error")).toBe(0);
+  });
+
+  test("does not rely on ws's once shim, which throws under Bun", async () => {
+    const socket = new FakeSocket("ws://127.0.0.1:4500/ws");
+    // Reproduce Bun's EventTarget shim: an `error` listener registered with
+    // `{ once: true }` is delivered, removes itself, and the shim then treats
+    // the event as unhandled and throws ERR_UNHANDLED_ERROR from a later tick.
+    // `waitForSocketOpen` must therefore never route an `error` through `once`.
+    let onceCalls = 0;
+    const shimmed = socket as unknown as {
+      once?: (type: string, listener: Listener) => void;
+    };
+    shimmed.once = (type, listener) => {
+      onceCalls += 1;
+      socket.addEventListener(type, listener);
+      queueMicrotask(() => {
+        throw new Error(
+          `Unhandled error. (${type} delivered through the Bun once shim)`,
+        );
+      });
+    };
+
+    const opening = waitForSocketOpen(socket);
+    socket.emit("error", new Error("connection reset"));
+
+    await expect(opening).rejects.toThrow(
+      "App-server WebSocket failed to open: connection reset",
+    );
+    expect(onceCalls).toBe(0);
+    // Let the microtask queue drain so a shimmed `once` would throw here.
+    await Promise.resolve();
+    expect(socket.listenerCount("error")).toBe(0);
+  });
+
   test("wraps sync, abort, and input commands", async () => {
     const { client, control } = createFakeClient();
     control.open();

@@ -219,21 +219,34 @@ export async function runScriptMonitor(
   }
   // The launching turn may release its context long before the loop ends.
   retainToolContext(toolContextId);
+  /** Drops this run's retention; a release deferred meanwhile runs now. */
+  const releaseHolder = (): void => {
+    if (releaseRetainedToolContext(toolContextId)) {
+      deps.releaseToolContext?.(toolContextId);
+    }
+  };
+
+  // Everything up to the armed monitor below can throw: a full disk while
+  // creating the output file, an output writer that refuses its path. A throw
+  // there must release the retention taken just above, or the store keeps a
+  // turn's tool snapshot alive for a monitor that never ran.
   let scope: ScriptToolScope;
+  let taskId: string;
+  let outputFile: string;
+  let output: { append(text: string): boolean };
   try {
     scope = createScope({
       toolContextId,
       agentId: args.parentScope?.agentId,
       maxToolCalls: SCOPE_TOOL_CALLS,
     });
+    taskId = nextMonitorId();
+    outputFile = createOutputFile(taskId);
+    output = hooks.createOutput(outputFile);
   } catch (error) {
-    releaseRetainedToolContext(toolContextId);
+    releaseHolder();
     throw error;
   }
-
-  const taskId = nextMonitorId();
-  const outputFile = createOutputFile(taskId);
-  const output = hooks.createOutput(outputFile);
   const notificationScope = resolveNotificationScope(args.parentScope);
   const secrets = captureSecretRedactions(
     {},
@@ -254,9 +267,7 @@ export async function runScriptMonitor(
     output.append(
       `\n[${status === "completed" ? "result" : "error"}] ${detail}\n`,
     );
-    if (releaseRetainedToolContext(toolContextId)) {
-      deps.releaseToolContext?.(toolContextId);
-    }
+    releaseHolder();
     if (processState.status !== "running") return;
     hooks.markFinished(
       taskId,

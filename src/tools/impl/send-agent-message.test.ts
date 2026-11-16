@@ -24,7 +24,11 @@ import {
 import { runWithRuntimeContext } from "@/runtime-context";
 import type { RuntimeExecutionSettings } from "@/runtime-execution-settings";
 import { send_agent_message } from "@/tools/impl/send-agent-message";
-import type { AgentMessageDelivery } from "@/utils/agent-message-delivery";
+import {
+  type AgentMessageDelivery,
+  clearDeliveredAgentMessages,
+  setAgentMessageDeliverer,
+} from "@/utils/agent-message-delivery";
 
 const SENDER = "agent-local-child";
 const PARENT = "agent-local-parent";
@@ -37,12 +41,16 @@ beforeEach(async () => {
   previousHaruyukiHome = process.env.HARUYUKI_HOME;
   homeDir = await mkdtemp(join(tmpdir(), "haruyuki-send-agent-message-"));
   process.env.HARUYUKI_HOME = homeDir;
+  // Channel A remembers delivered keys process-wide; each case starts clean.
+  clearDeliveredAgentMessages();
 });
 
 afterEach(async () => {
   if (previousHaruyukiHome === undefined) delete process.env.HARUYUKI_HOME;
   else process.env.HARUYUKI_HOME = previousHaruyukiHome;
   await rm(homeDir, { recursive: true, force: true });
+  setAgentMessageDeliverer(null);
+  clearDeliveredAgentMessages();
 });
 
 function childEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -171,6 +179,25 @@ describe("target resolution", () => {
     expect(result.status).toBe("error");
     expect(result.content).toContain("Invalid agent ID");
   });
+
+  test("an external worker id is refused as out of scope, not as malformed", async () => {
+    // Claude Code / Codex / OpenCode workers are steered through their own
+    // session helpers; the note queue is keyed by a haruyuki agent, so a
+    // `claude_…` id must never reach it — and the model must be told why.
+    for (const agentId of [
+      "claude_5f2e1c1d-0000-4a00-8000-000000000000",
+      "codex_5f2e1c1d-0000-4a00-8000-000000000000",
+      "opencode_ses_abc123",
+    ]) {
+      const result = await run(
+        { message: "hello", agent_id: agentId },
+        childEnv(),
+      );
+      expect(result.status).toBe("error");
+      expect(result.content).toContain("external coding worker");
+      expect(await listAgentNotes(PARENT)).toEqual([]);
+    }
+  });
 });
 
 describe("refusals", () => {
@@ -273,6 +300,32 @@ describe("idempotency", () => {
     );
     expect(sibling.duplicate).toBe(false);
   });
+
+  test("a conversation id cannot be smuggled into the text to fake a duplicate", async () => {
+    const env = childEnv();
+    delete env.HARUYUKI_TURN_ID;
+    // Same target agent, so both sends share one queue file. A colon-joined
+    // identity would hash these two to the same key and drop the second.
+    const toAgent = await run(
+      { message: "conv-abc:please review", agent_id: PARENT },
+      env,
+    );
+    const toConversation = await run(
+      {
+        message: "please review",
+        agent_id: PARENT,
+        conversation_id: "conv-abc",
+      },
+      { ...env },
+    );
+
+    expect(toAgent.status).toBe("success");
+    expect(toAgent.duplicate).toBe(false);
+    expect(toConversation.status).toBe("success");
+    expect(toConversation.duplicate).toBe(false);
+    expect(toConversation.noteId).not.toBe(toAgent.noteId);
+    expect(await listAgentNotes(PARENT)).toHaveLength(2);
+  });
 });
 
 describe("the queue path", () => {
@@ -286,6 +339,21 @@ describe("the queue path", () => {
 });
 
 describe("delivery states", () => {
+  test("a refused delivery does not fall back to the notes queue", async () => {
+    // A hidden conversation is read-only, and the notes queue is agent-scoped:
+    // falling back would put the text into the target agent's next ordinary
+    // thread, which is the write path the refusal exists to prevent.
+    const result = await send_agent_message(
+      { message: "into the hidden thread" },
+      { env: childEnv(), deliver: async () => "refused" },
+    );
+
+    expect(result.status).toBe("error");
+    expect(result.content).toContain("hidden conversation");
+    expect(result.delivered).toBeUndefined();
+    expect(await listAgentNotes(PARENT)).toEqual([]);
+  });
+
   test("an in-process target is queued and no note is written", async () => {
     const seen: AgentMessageDelivery[] = [];
     const result = await send_agent_message(
@@ -309,9 +377,40 @@ describe("delivery states", () => {
         conversationId: PARENT_CONVERSATION,
         text: "the live target gets this",
         fromAgentId: SENDER,
+        clientMessageId: expect.stringMatching(/^[0-9a-f]{40}$/),
       },
     ]);
     // The message must not arrive twice through the fallback queue.
+    expect(await listAgentNotes(PARENT)).toEqual([]);
+  });
+
+  test("a retried send to a live target is not queued twice", async () => {
+    // Channel A delivers immediately, so the notes queue's duplicate check
+    // cannot help: the seam has to remember the send's own key. This goes
+    // through the real seam (a registered deliverer), not the injected one.
+    const seen: AgentMessageDelivery[] = [];
+    setAgentMessageDeliverer((message) => {
+      seen.push(message);
+      return "delivered";
+    });
+
+    const first = await send_agent_message(
+      { message: "only once" },
+      { env: childEnv() },
+    );
+    const again = await send_agent_message(
+      { message: "only once" },
+      { env: childEnv() },
+    );
+
+    expect(first.status).toBe("success");
+    expect(first.duplicate).toBeUndefined();
+    expect(again.status).toBe("success");
+    expect(again.delivered).toBe("queued");
+    expect(again.duplicate).toBe(true);
+    expect(again.content).toContain("already reached");
+    // The listener saw the send once, so the target's next turn runs once.
+    expect(seen).toHaveLength(1);
     expect(await listAgentNotes(PARENT)).toEqual([]);
   });
 

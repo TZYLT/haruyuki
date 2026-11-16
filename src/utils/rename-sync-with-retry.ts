@@ -37,12 +37,18 @@ export function renameSyncWithRetry(
   }
 }
 
-/** The async twin, for stores that already publish through `fs/promises`. */
+/**
+ * The async twin, for stores that already publish through `fs/promises`.
+ *
+ * The injectable `rename` is typed with `string` paths rather than `PathLike`:
+ * every call site passes strings, and a call site that wants to substitute a
+ * fake should not have to accept a `URL` it will never receive.
+ */
 export async function renameAsyncWithRetry(
   source: string,
   destination: string,
   platform: NodeJS.Platform = process.platform,
-  rename: typeof renameAsync = renameAsync,
+  rename: (source: string, destination: string) => Promise<void> = renameAsync,
 ): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {
