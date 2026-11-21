@@ -13,6 +13,8 @@ import type {
   AppServerFamilyCommandOptions,
 } from "./app-server-client-shared";
 import type {
+  AgentPersonalityApplyCommand,
+  AgentPersonalityApplyResponseMessage,
   CompactionCancelCommand,
   CompactionCancelResponseMessage,
   CompactionCommitCommand,
@@ -81,6 +83,12 @@ import type {
   EmbeddingStatusResponseMessage,
   GetDreamSettingsCommand,
   GetDreamSettingsResponseMessage,
+  MessageSearchCommand,
+  MessageSearchResponseMessage,
+  RecallSettingsGetCommand,
+  RecallSettingsGetResponseMessage,
+  RecallSettingsSetCommand,
+  RecallSettingsSetResponseMessage,
   SetDreamSettingsCommand,
   SetDreamSettingsResponseMessage,
   TopicListCommand,
@@ -168,6 +176,11 @@ const FAMILY_COMMAND_TYPES: ReadonlySet<string> = new Set([
   "context_pending",
   "topic_list",
   "topic_mark",
+  // 0.7.0 batch 2
+  "message_search",
+  "recall_settings_get",
+  "recall_settings_set",
+  "agent_personality_apply",
 ]);
 
 export function isAppServerFamilyCommandType(commandType: string): boolean {
@@ -439,6 +452,75 @@ export abstract class AppServerClientFamilies {
     return this.requestFamilyCommand<UsageAggregateResponseMessage>(
       { type: "usage_aggregate", ...command },
       "usage_aggregate_response",
+      options,
+    );
+  }
+
+  // ── 0.7.0 batch 2: P-10 / P-11 / P-13 ─────────────────────────────
+
+  /**
+   * Search messages across conversations (P-10).
+   *
+   * `search_mode` defaults to `fts` on the listener side because this fork is
+   * local-only and the local backend refuses `vector`/`hybrid`. A request with
+   * neither `runtime.agent_id` nor `all_agents: true` is refused rather than
+   * silently scanning every agent's transcripts.
+   */
+  messageSearch(
+    command: AppServerFamilyCommandBody<MessageSearchCommand>,
+    options: AppServerFamilyCommandOptions<MessageSearchResponseMessage> = {},
+  ): Promise<MessageSearchResponseMessage> {
+    return this.requestFamilyCommand<MessageSearchResponseMessage>(
+      { type: "message_search", ...command },
+      "message_search_response",
+      options,
+    );
+  }
+
+  /** Read the passive-recall knobs (P-11). */
+  recallSettingsGet(
+    command: AppServerFamilyCommandBody<RecallSettingsGetCommand>,
+    options: AppServerFamilyCommandOptions<RecallSettingsGetResponseMessage> = {},
+  ): Promise<RecallSettingsGetResponseMessage> {
+    return this.requestFamilyCommand<RecallSettingsGetResponseMessage>(
+      { type: "recall_settings_get", ...command },
+      "recall_settings_get_response",
+      options,
+    );
+  }
+
+  /**
+   * Write one or more passive-recall knobs (P-11).
+   *
+   * All-or-nothing: an invalid value rejects the whole patch and writes nothing.
+   * Safe to call with an empty `patch` (idempotent no-op returning the snapshot).
+   */
+  recallSettingsSet(
+    command: AppServerFamilyCommandBody<RecallSettingsSetCommand>,
+    options: AppServerFamilyCommandOptions<RecallSettingsSetResponseMessage> = {},
+  ): Promise<RecallSettingsSetResponseMessage> {
+    return this.requestFamilyCommand<RecallSettingsSetResponseMessage>(
+      { type: "recall_settings_set", ...command },
+      "recall_settings_set_response",
+      options,
+    );
+  }
+
+  /**
+   * Rewrite one agent's memory repo to a built-in personality preset (P-13).
+   *
+   * Takes an explicit `agent_id` (not a runtime scope): it acts on the named
+   * agent, which need not be the caller's. On the normal local-memfs path the
+   * rewrite only registers a pending change, so `requires_recompile` is `true`;
+   * a failure carries one of five machine-readable `reason` values.
+   */
+  agentPersonalityApply(
+    command: AppServerFamilyCommandBody<AgentPersonalityApplyCommand>,
+    options: AppServerFamilyCommandOptions<AgentPersonalityApplyResponseMessage> = {},
+  ): Promise<AgentPersonalityApplyResponseMessage> {
+    return this.requestFamilyCommand<AgentPersonalityApplyResponseMessage>(
+      { type: "agent_personality_apply", ...command },
+      "agent_personality_apply_response",
       options,
     );
   }

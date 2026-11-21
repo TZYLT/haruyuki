@@ -179,6 +179,10 @@ const COVERED = {
   context_pending: true,
   topic_list: true,
   topic_mark: true,
+  message_search: true,
+  recall_settings_get: true,
+  recall_settings_set: true,
+  agent_personality_apply: true,
 } satisfies Record<WsProtocolCommandType, true>;
 
 /** The union, as data. Sorted below before comparisons. */
@@ -296,6 +300,15 @@ const PAYLOAD_OVERRIDES: Partial<
   dream_note_remove: { note_id: "c11-note" },
   embedding_connect: { patch: {} },
   topic_mark: { title: "c11-title" },
+  // `message_search` is the one command whose guard requires `query`: the shared
+  // envelope does not carry it, so the forward case would be refused without
+  // this override.
+  message_search: { query: "c11-query" },
+  recall_settings_set: { patch: {} },
+  // The guard requires a non-empty `personality`; the preset vocabulary is
+  // validated by the handler (a rejected preset must answer
+  // `unknown_personality`, not vanish into the parser's null branch).
+  agent_personality_apply: { personality: "memo" },
 };
 
 const LISTENER_DIRECTORY = fileURLToPath(new URL("./", import.meta.url));

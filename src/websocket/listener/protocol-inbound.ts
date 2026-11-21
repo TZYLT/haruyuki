@@ -158,7 +158,13 @@ import {
   getInputToolSelectionError,
   isClientToolsetConfig,
 } from "./input-tool-selection";
+import { isMessageSearchCommand } from "./message-search-protocol-inbound";
+import { isAgentPersonalityApplyCommand } from "./personality-protocol-inbound";
 import { isResumeQueueCommand } from "./queue-pause-protocol-inbound";
+import {
+  isRecallSettingsGetCommand,
+  isRecallSettingsSetCommand,
+} from "./recall-settings-protocol-inbound";
 import {
   isTopicListCommand,
   isTopicMarkCommand,
@@ -2158,7 +2164,11 @@ export function parseServerMessage(
       isUsageAggregateCommand(parsed) ||
       isContextPendingCommand(parsed) ||
       isTopicListCommand(parsed) ||
-      isTopicMarkCommand(parsed)
+      isTopicMarkCommand(parsed) ||
+      isMessageSearchCommand(parsed) ||
+      isRecallSettingsGetCommand(parsed) ||
+      isRecallSettingsSetCommand(parsed) ||
+      isAgentPersonalityApplyCommand(parsed)
     ) {
       return parsed as WsProtocolCommand;
     }

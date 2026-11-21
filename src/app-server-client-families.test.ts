@@ -563,6 +563,74 @@ describe("usage family helper", () => {
   });
 });
 
+describe("0.7.0 batch 2 family helpers (P-10 / P-11 / P-13)", () => {
+  test("every batch-2 wrapper sends its discriminant and correlates its response", async () => {
+    await expectFamilyCorrelation([
+      {
+        name: "messageSearch",
+        expectedType: "message_search",
+        responseType: "message_search_response",
+        body: { runtime, query: "needle" },
+        invoke: (client) => client.messageSearch({ runtime, query: "needle" }),
+      },
+      {
+        name: "recallSettingsGet",
+        expectedType: "recall_settings_get",
+        responseType: "recall_settings_get_response",
+        body: { runtime },
+        invoke: (client) => client.recallSettingsGet({ runtime }),
+      },
+      {
+        name: "recallSettingsSet",
+        expectedType: "recall_settings_set",
+        responseType: "recall_settings_set_response",
+        body: { runtime, patch: { limit: 8 } },
+        invoke: (client) =>
+          client.recallSettingsSet({ runtime, patch: { limit: 8 } }),
+      },
+      {
+        name: "agentPersonalityApply",
+        expectedType: "agent_personality_apply",
+        responseType: "agent_personality_apply_response",
+        body: { agent_id: "agent-1", personality: "memo" },
+        invoke: (client) =>
+          client.agentPersonalityApply({
+            agent_id: "agent-1",
+            personality: "memo",
+          }),
+      },
+    ]);
+  });
+
+  test("agentPersonalityApply carries an explicit agent_id, not a runtime scope", async () => {
+    const { client, socket } = createFakeClient();
+    const pending = client.agentPersonalityApply({
+      agent_id: "agent-7",
+      personality: "linus",
+    });
+    // P-13 acts on the named agent, which need not be the caller's; the wire
+    // shape must not grow a `runtime` field as the embedding family has.
+    expect(sentCommand(socket)).toMatchObject({
+      type: "agent_personality_apply",
+      agent_id: "agent-7",
+      personality: "linus",
+    });
+    expect(sentCommand(socket)).not.toHaveProperty("runtime");
+
+    const response = {
+      type: "agent_personality_apply_response",
+      request_id: sentCommand(socket).request_id,
+      success: true,
+      changed: true,
+      applied: false,
+      requires_recompile: true,
+    };
+    socket.receive(response);
+    expect(await pending).toMatchObject(response);
+    client.close();
+  });
+});
+
 describe("correlation isolation", () => {
   test("ignores a response with the wrong type or request_id", async () => {
     const { client, socket } = createFakeClient();

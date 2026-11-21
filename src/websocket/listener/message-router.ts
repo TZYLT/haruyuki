@@ -32,8 +32,11 @@ import { handleDreamProtocolCommand } from "./commands/dream";
 import { handleEmbeddingProtocolCommand } from "./commands/embedding";
 import { handleGitBranchCommand } from "./commands/git-branches";
 import { handleMemfsSyncedMemoryProtocolCommand } from "./commands/memory-command-sync";
+import { handleMessageSearchCommand } from "./commands/message-search";
 import { handleModelToolsetCommand } from "./commands/model-toolset";
+import { handlePersonalityCommand } from "./commands/personality";
 import { handleQueueCommand } from "./commands/queue";
+import { handleRecallSettingsCommand } from "./commands/recall-settings";
 import { handleRuntimeStartProtocolCommand } from "./commands/runtime-start";
 import { handleSecretsCommand } from "./commands/secrets";
 import { handleSettingsProtocolCommand } from "./commands/settings";
@@ -726,6 +729,36 @@ export function createListenerMessageHandler(
 
       if (
         handleTopicsProtocolCommand(parsed, {
+          socket,
+          safeSocketSend,
+          runDetachedListenerTask,
+        })
+      ) {
+        return;
+      }
+
+      if (
+        handleMessageSearchCommand(parsed, {
+          socket,
+          safeSocketSend,
+          runDetachedListenerTask,
+        })
+      ) {
+        return;
+      }
+
+      if (
+        handleRecallSettingsCommand(parsed, {
+          socket,
+          safeSocketSend,
+          runDetachedListenerTask,
+        })
+      ) {
+        return;
+      }
+
+      if (
+        handlePersonalityCommand(parsed, {
           socket,
           safeSocketSend,
           runDetachedListenerTask,

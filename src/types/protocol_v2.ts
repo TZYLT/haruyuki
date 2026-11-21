@@ -96,7 +96,21 @@ import type {
   RetryMessage,
   StatusMessage,
 } from "./loop-status-protocol";
+import type {
+  MessageSearchCommand,
+  MessageSearchResponseMessage,
+} from "./message-search-protocol";
 import type { PermissionRuleWire } from "./permission-rules-protocol";
+import type {
+  AgentPersonalityApplyCommand,
+  AgentPersonalityApplyResponseMessage,
+} from "./personality-protocol";
+import type {
+  RecallSettingsGetCommand,
+  RecallSettingsGetResponseMessage,
+  RecallSettingsSetCommand,
+  RecallSettingsSetResponseMessage,
+} from "./recall-settings-protocol";
 import type {
   AgentRuntimeScope,
   ConversationRuntimeScope,
@@ -150,7 +164,10 @@ export type * from "./embedding-protocol";
 export type * from "./external-tool-protocol";
 export type * from "./file-write-protocol";
 export type * from "./loop-status-protocol";
+export type * from "./message-search-protocol";
 export type * from "./permission-rules-protocol";
+export type * from "./personality-protocol";
+export type * from "./recall-settings-protocol";
 export type * from "./runtime-scope";
 export type * from "./runtime-start-protocol";
 export type * from "./schedule-protocol";
@@ -2576,7 +2593,11 @@ export type WsProtocolCommand =
   | UsageAggregateCommand
   | ContextPendingCommand
   | TopicListCommand
-  | TopicMarkCommand;
+  | TopicMarkCommand
+  | MessageSearchCommand
+  | RecallSettingsGetCommand
+  | RecallSettingsSetCommand
+  | AgentPersonalityApplyCommand;
 
 export type WsProtocolCommandType = WsProtocolCommand["type"];
 
@@ -2710,7 +2731,11 @@ export type WsProtocolMessage =
   | SubagentProtocol.LaunchSubagentResponse
   | ContextPendingResponseMessage
   | TopicListResponseMessage
-  | TopicMarkResponseMessage;
+  | TopicMarkResponseMessage
+  | MessageSearchResponseMessage
+  | RecallSettingsGetResponseMessage
+  | RecallSettingsSetResponseMessage
+  | AgentPersonalityApplyResponseMessage;
 
 export type WsProtocolMessageType = WsProtocolMessage["type"];
 
