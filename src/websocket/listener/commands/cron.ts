@@ -3,12 +3,15 @@ import {
   addTask as addCronTask,
   deleteAllTasks as deleteAllCronTasks,
   deleteTask as deleteCronTask,
+  ensureCronSignalSourceRegistered,
   getCronRunLogPath,
   getTask as getCronTask,
   listTasks as listCronTasks,
+  nextSignalDueAt,
   pauseTask as pauseCronTask,
   readCronRunLogEntriesPage,
   resumeTask as resumeCronTask,
+  toScheduleTaskV2,
   updateTask as updateCronTask,
 } from "@/cron";
 import { runCronTaskNow } from "@/cron/scheduler";
@@ -21,9 +24,11 @@ import type {
   CronPauseCommand,
   CronResumeCommand,
   CronRunsCommand,
+  CronTask,
   CronTriggerCommand,
   CronUpdateCommand,
 } from "@/types/protocol_v2";
+import { debugWarn } from "@/utils/debug";
 import {
   isCronPauseCommand,
   isCronResumeCommand,
@@ -78,6 +83,58 @@ function emitCronsUpdated(
   );
 }
 
+/**
+ * Project the next wake instant for one task.
+ *
+ * `nextSignalDueAt` is the registry-wide query the preflight probe already uses
+ * (`src/cron/preflight.ts`): it asks every registered signal source for the
+ * earliest wake among the given tasks, so a single-element array answers "when
+ * does this task want attention next?" without the handler knowing which source
+ * owns which task type. Cron tasks and dream carriers both come out right; a
+ * type with no registered source yields `null` (an honest "unknown", not a
+ * wrong timestamp).
+ *
+ * `null` is also the answer for anything the scheduler would not wake for:
+ * a non-active task, a task whose expression no source accepts, and — via the
+ * per-task catch — a task whose evaluation throws. One broken schedule must
+ * never take down the whole list, so the guard is per task, not around the loop.
+ */
+function projectNextRunAt(task: CronTask, now: Date): string | null {
+  if (task.status !== "active") return null;
+  try {
+    const dueAt = nextSignalDueAt({ now, tasks: [toScheduleTaskV2(task)] });
+    return dueAt ? dueAt.toISOString() : null;
+  } catch (err) {
+    debugWarn(
+      "Cron",
+      `Next-run projection failed for task ${task.id}:`,
+      err instanceof Error ? err.message : err,
+    );
+    return null;
+  }
+}
+
+/** Attach `next_run_at` to every task in a list response. */
+function withNextRunAt(tasks: CronTask[], now: Date): CronTask[] {
+  // Idempotent and side-effect free; the listener is not guaranteed to have
+  // started a scheduler, so this is what makes the registry non-empty here.
+  ensureCronSignalSourceRegistered();
+  return tasks.map((task) => ({
+    ...task,
+    next_run_at: projectNextRunAt(task, now),
+  }));
+}
+
+/** Attach `next_run_at` to a single task response. */
+function withNextRunAtForTask(
+  task: CronTask | null,
+  now: Date,
+): CronTask | null {
+  if (!task) return null;
+  ensureCronSignalSourceRegistered();
+  return { ...task, next_run_at: projectNextRunAt(task, now) };
+}
+
 export async function handleCronCommand(
   parsed: CronCommand,
   socket: WebSocket,
@@ -85,10 +142,13 @@ export async function handleCronCommand(
 ): Promise<boolean> {
   if (parsed.type === "cron_list") {
     try {
-      const tasks = listCronTasks({
-        agent_id: parsed.agent_id,
-        conversation_id: parsed.conversation_id,
-      });
+      const tasks = withNextRunAt(
+        listCronTasks({
+          agent_id: parsed.agent_id,
+          conversation_id: parsed.conversation_id,
+        }),
+        new Date(),
+      );
       safeSocketSend(
         socket,
         {
@@ -179,7 +239,8 @@ export async function handleCronCommand(
 
   if (parsed.type === "cron_get") {
     try {
-      const task = getCronTask(parsed.task_id);
+      const storedTask = getCronTask(parsed.task_id);
+      const task = withNextRunAtForTask(storedTask, new Date());
       safeSocketSend(
         socket,
         {

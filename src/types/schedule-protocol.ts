@@ -198,6 +198,16 @@ export interface CronTask {
   last_outcome_v2?: RunOutcome | null;
   /** F-05 terminal reason for `last_outcome_v2`; free-form by design. */
   last_run_reason_v2?: string | null;
+  /**
+   * Next instant the scheduler wants this task's attention, or `null` when the
+   * task has no wake (not active, or no signal source owns its type).
+   *
+   * Read-time projection only — it is derived per response from the registered
+   * signal sources (the same function the preflight probe uses) and is never
+   * written to `schedules.json`, so it cannot go stale after an edit. Filled on
+   * `cron_list` and `cron_get` responses.
+   */
+  next_run_at?: string | null;
 }
 
 export interface CronListResponseMessage {
@@ -306,16 +316,26 @@ export interface CronRunLogEntry {
   action: "finished";
   status?: CronRunLogStatus;
   outcome?: CronRunOutcome;
+  /**
+   * F-05 terminal outcome — the authoritative one (G-4). Already written by the
+   * run-log reader; declared here so clients can read it off the wire.
+   */
+  runOutcome?: RunOutcome;
   reason?: CronRunReason;
   error?: string;
   summary?: string;
   agentId?: string;
   conversationId?: string;
   runId?: string;
+  /** Host that executed the run (`TaskRunnerPort.host`). */
+  host?: "long-lived" | "short-lived";
+  /** Wall-clock duration of the run, from dispatch to terminal. */
+  durationMs?: number;
   runAtMs?: number;
   queueItemId?: string;
   scheduledFor?: string | null;
   firedAt?: string;
+  missedCount?: number;
 }
 
 export interface CronRunLogPage {
