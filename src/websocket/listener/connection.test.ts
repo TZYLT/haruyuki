@@ -168,4 +168,35 @@ describe("listener connection identity", () => {
     });
     expect(targets).toEqual([]);
   });
+
+  test("a stream frame reaches the connection that drives the turn", () => {
+    const { runtime, writer } = addConnection("client-a");
+    // The turn is running for a scope this connection has not subscribed to
+    // yet (subscription registration races the first provider step). A stream
+    // frame dropped here cannot be recovered: a replay would arrive after the
+    // frames that followed it.
+    const targets = resolveListenerConnectionTargets({
+      runtime,
+      origin: writer,
+      scope: { agent_id: "agent-2", conversation_id: "conversation-2" },
+      routing: TO_SUBSCRIBERS,
+      streamMessage: true,
+    });
+    expect(targets.map((target) => target.connection?.id)).toEqual([
+      "client-a",
+    ]);
+  });
+
+  test("a stream frame from a closed origin still resolves to zero clients", () => {
+    const { runtime, writer } = addConnection("client-a");
+    writer.open = false;
+    const targets = resolveListenerConnectionTargets({
+      runtime,
+      origin: writer,
+      scope: { agent_id: "agent-2", conversation_id: "conversation-2" },
+      routing: TO_SUBSCRIBERS,
+      streamMessage: true,
+    });
+    expect(targets).toEqual([]);
+  });
 });

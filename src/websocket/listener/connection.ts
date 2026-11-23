@@ -261,6 +261,25 @@ export function resolveListenerConnectionTargets(params: {
         connections = [null];
         break;
       }
+      // Stream frames are the exception. A turn streams to the connection that
+      // asked for it, and a frame dropped here cannot be recovered later: a
+      // replay would arrive after the frames that followed it, so the consumer
+      // would draw the message in the wrong place. Deliver to the originator
+      // while it is still open; control and status frames keep the drop rule,
+      // because their next snapshot replaces them.
+      if (params.streamMessage && runtime) {
+        const originConnection = findListenerConnectionByTransport(
+          runtime,
+          params.origin,
+        );
+        if (
+          originConnection &&
+          isListenerTransportOpen(originConnection.writer)
+        ) {
+          connections = [originConnection];
+          break;
+        }
+      }
       return [];
     }
     case "Broadcast": {
