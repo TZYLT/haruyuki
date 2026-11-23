@@ -23,6 +23,7 @@ import {
   attachLocalMessage,
   attachLocalSegmentIdentity,
   markLocalStateChunkOnly,
+  markLocalStreamChunkOnly,
   type ProviderStreamPart,
 } from "@/backend/local/local-stream-chunks";
 import type { UsageContextBreakdown } from "@/utils/usage-context";
@@ -500,6 +501,90 @@ function identityForContentSegment(
   return identity;
 }
 
+/** The tail of `full` the stream never carried, or `null` when it carried it all. */
+function unstreamedRemainder(
+  full: string,
+  streamed: string | undefined,
+): string | null {
+  const carried = streamed ?? "";
+  if (carried.length >= full.length) return null;
+  // The stream and the final message can disagree — a provider may keep start
+  // content out of its deltas. Only a prefix relationship proves what is
+  // missing; anything else would risk showing the same text twice.
+  return full.startsWith(carried) ? full.slice(carried.length) : null;
+}
+
+/**
+ * Send the content the final message reported but the stream never carried.
+ *
+ * A provider is free to report a whole content block only in its final message,
+ * with no deltas for it. The store keeps that block, so without this repair a
+ * consumer sees the text arrive at the end of the turn (or not until it re-reads
+ * history) instead of at the end of the step that produced it. Only the part the
+ * stream has not carried yet is emitted, so a partially streamed block is
+ * completed rather than repeated, and the chunk is wire-only so the store does
+ * not append the same text a second time.
+ */
+function* repairUnstreamedContent(
+  message: AssistantMessage,
+  streamedText: Map<number, string>,
+  streamedThinking: Map<number, string>,
+  assistantIdentities: Map<number, ProviderSegmentIdentity>,
+  reasoningIdentities: Map<number, ProviderSegmentIdentity>,
+): Generator<LettaStreamingResponse> {
+  for (const [contentIndex, block] of message.content.entries()) {
+    if (block.type === "text") {
+      const remainder = unstreamedRemainder(
+        block.text,
+        streamedText.get(contentIndex),
+      );
+      if (!remainder) continue;
+      const identity = identityForContentSegment(
+        assistantIdentities,
+        "provider-assistant",
+        contentIndex,
+        message,
+        "assistant_message",
+      );
+      yield markLocalStreamChunkOnly(
+        attachLocalSegmentIdentity(
+          {
+            message_type: "assistant_message",
+            otid: identity.otid,
+            content: [{ type: "text", text: remainder }],
+          } as LettaStreamingResponse,
+          identity,
+        ),
+      );
+      continue;
+    }
+    if (block.type === "thinking") {
+      const remainder = unstreamedRemainder(
+        block.thinking,
+        streamedThinking.get(contentIndex),
+      );
+      if (!remainder) continue;
+      const identity = identityForContentSegment(
+        reasoningIdentities,
+        "provider-reasoning",
+        contentIndex,
+        message,
+        "reasoning_message",
+      );
+      yield markLocalStreamChunkOnly(
+        attachLocalSegmentIdentity(
+          {
+            message_type: "reasoning_message",
+            otid: identity.otid,
+            reasoning: remainder,
+          } as LettaStreamingResponse,
+          identity,
+        ),
+      );
+    }
+  }
+}
+
 function createProviderLettaStream(
   events: AsyncIterable<ProviderStreamEvent>,
   contextTokensEstimate?: number,
@@ -514,6 +599,13 @@ function createProviderLettaStream(
       let sawUsageStatistics = false;
       const assistantIdentities = new Map<number, ProviderSegmentIdentity>();
       const reasoningIdentities = new Map<number, ProviderSegmentIdentity>();
+      // What the stream has already carried, per content block. A provider may
+      // report a whole block only in the final message, with no deltas for it;
+      // the store keeps it, but a consumer that reads the stream would never
+      // receive it. Reading the final message lets us send the remainder
+      // instead of leaving content that exists only in storage.
+      const streamedText = new Map<number, string>();
+      const streamedThinking = new Map<number, string>();
       try {
         for await (const event of events) {
           if (event.type === "error") {
@@ -540,6 +632,10 @@ function createProviderLettaStream(
               part.partial,
               "assistant_message",
             );
+            streamedText.set(
+              part.contentIndex,
+              `${streamedText.get(part.contentIndex) ?? ""}${part.delta}`,
+            );
             yield attachLocalSegmentIdentity(
               {
                 message_type: "assistant_message",
@@ -558,6 +654,10 @@ function createProviderLettaStream(
               part.contentIndex,
               part.partial,
               "reasoning_message",
+            );
+            streamedThinking.set(
+              part.contentIndex,
+              `${streamedThinking.get(part.contentIndex) ?? ""}${part.delta}`,
             );
             yield attachLocalSegmentIdentity(
               {
@@ -584,6 +684,13 @@ function createProviderLettaStream(
           }
 
           if (part.type === "done") {
+            yield* repairUnstreamedContent(
+              part.message,
+              streamedText,
+              streamedThinking,
+              assistantIdentities,
+              reasoningIdentities,
+            );
             if (!sawUsageStatistics) {
               sawUsageStatistics = true;
               yield createUsageStatisticsChunk(

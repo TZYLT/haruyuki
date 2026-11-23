@@ -96,6 +96,7 @@ import {
   canonicalizeLocalStreamChunk,
   getAttachedLocalMessage,
   isLocalStateChunkOnly,
+  isLocalStreamChunkOnly,
   toStoredOutputFields,
 } from "./local-stream-chunks";
 import {
@@ -146,6 +147,7 @@ import type {
   StoredConversation,
   StoredMessage,
 } from "./local-types";
+import { canonicalizeWireOnlyChunk } from "./local-wire-only-chunk";
 import type { LocalCompiledSystemPrompt } from "./system-prompt-compilation";
 export type { LocalAgentRecord, StoredMessage };
 
@@ -1097,6 +1099,18 @@ export class LocalStore {
     }
     if (typeof messageType !== "string") {
       return chunk;
+    }
+
+    // Wire-only repair chunk: name it, never apply it (the snapshot applied it).
+    if (isLocalStreamChunkOnly(chunk)) {
+      return canonicalizeWireOnlyChunk(chunk, {
+        agentId,
+        conversationId,
+        message: this.residentLocalMessagesForConversation(
+          conversationId,
+          agentId,
+        ).at(-1),
+      });
     }
 
     const storedChunk = this.createStoredChunk(

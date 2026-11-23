@@ -20,6 +20,7 @@ import { LocalStore } from "@/backend/local/local-store";
 import {
   getAttachedLocalMessage,
   isLocalStateChunkOnly,
+  isLocalStreamChunkOnly,
   type ProviderStreamPart,
 } from "@/backend/local/local-stream-chunks";
 
@@ -578,11 +579,23 @@ describe("ProviderTurnExecutor", () => {
     const chunks = await collect(
       await new ProviderTurnExecutor(adapter).execute(input()),
     );
+    // The snapshot stays state-only (the store owns it), and the text it
+    // carried is repaired onto the wire as a wire-only chunk: content that
+    // exists only in storage is content a stream-only consumer never sees.
     expect(
       chunks.map((chunk) => (chunk as { message_type?: string }).message_type),
-    ).toEqual(["local_message", "usage_statistics", "stop_reason"]);
+    ).toEqual([
+      "local_message",
+      "assistant_message",
+      "usage_statistics",
+      "stop_reason",
+    ]);
     expect(isLocalStateChunkOnly(chunks[0])).toBe(true);
     expect(getAttachedLocalMessage(chunks[0])).toEqual(finalMessage);
+    expect(isLocalStreamChunkOnly(chunks[1])).toBe(true);
+    expect((chunks[1] as { content?: unknown }).content).toEqual([
+      { type: "text", text: "done" },
+    ]);
     expect(
       (chunks.at(-1) as { stop_reason?: string } | undefined)?.stop_reason,
     ).toBe("end_turn");

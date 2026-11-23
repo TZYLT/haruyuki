@@ -19,6 +19,7 @@ export function toStoredOutputFields(chunk: Record<string, unknown>) {
 
 const LOCAL_MESSAGE = Symbol.for("@letta/local-provider-message");
 const LOCAL_STATE_CHUNK_ONLY = Symbol.for("@letta/local-state-chunk-only");
+const LOCAL_STREAM_CHUNK_ONLY = Symbol.for("@letta/local-stream-chunk-only");
 const LOCAL_SEGMENT_IDENTITY = Symbol.for("@letta/local-segment-identity");
 
 export interface LocalSegmentIdentity {
@@ -140,6 +141,31 @@ export function markLocalStateChunkOnly<T extends object>(target: T): T {
     configurable: false,
   });
   return target;
+}
+
+/**
+ * Mark a chunk as wire-only: clients must receive it, the store must not apply
+ * it. Used when the provider reports a content block only in its final message:
+ * the store already holds that block from the final snapshot, so applying the
+ * repair chunk again would duplicate the text, but a consumer that only sees
+ * the stream would otherwise never receive the block at all.
+ */
+export function markLocalStreamChunkOnly<T extends object>(target: T): T {
+  Object.defineProperty(target, LOCAL_STREAM_CHUNK_ONLY, {
+    value: true,
+    enumerable: false,
+    configurable: false,
+  });
+  return target;
+}
+
+export function isLocalStreamChunkOnly(value: unknown): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as Record<symbol, boolean | undefined>)[LOCAL_STREAM_CHUNK_ONLY] ===
+      true
+  );
 }
 
 export function isLocalStateChunkOnly(value: unknown): boolean {
