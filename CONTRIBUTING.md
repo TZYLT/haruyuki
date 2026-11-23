@@ -189,10 +189,23 @@ node scripts/generate-tutor-avatar.cjs          # → assets/tutor-profile.png
 | **梦游（0.5.0）** | agent 在闲置窗口自主整理记忆：四个层级（`tidy` → `think` → `task` → `wander`）、显式配置硬门（`dreamEnabled`）、闲置窗口 + 静默 + 记忆压力三重触发条件、每日 6 次上限与冷却、预算＝压力 × 系数（默认 0.8）且有单次上限（默认 100,000 tokens，超限先自动批准一次、再 `budget_exhausted` 收尾并留 handoff）。一次 run 写在**隐藏会话**里（客户端可读、不可写），由调度信号源派给短命宿主；run 的 lease／baseline／回滚、`MemoryCommit` 与 `SessionRead` 工具、固定运行报告 `maintenance/dream-report.md` 与记忆根授权条目共同保证“无人值守也不写坏记忆”。需求编号 `44-6`（内部文档）。**替代方案**：无——上游没有等价的自主维护入口。**已知限制**：预算硬门在轮边界（子进程拿不到逐次调用的 token 预算）；跨进程写会话无受支持 API，故中途的 40%/80% 提醒只在轮间传递，100% 触顶且无下一轮时硬 abort 并写 handoff |
 | **app-server 协议补齐（0.5.0）** | 把 F-01–F-06 的协议面一次补齐：`cron_*` 十条补 F-05 全字段（请求侧任务类型字段名 `task_type`）、`dream_status` / `dream_run` / `get/set_dream_settings`、只读 `usage_aggregate`、`compaction_prepare` / `commit` / `cancel`（pending 只在 listener 内存，`commit` 未知 id 回 `prepare_expired`），`get/set_reflection_settings` 补 `onCompaction` / `everyUserMessages` / `deleteSessionOnSuccess` / `timeoutMinutes`，`device_status` 带 5s TTL 的梦游摘要，`AppServerClient` 配齐全家族 helper。隐藏会话在协议层只读：`runtime_start` 拒 hidden、`input` 在 ack 前拒绝。**唯一的 wire 语义破坏**：`execute_command "dream"` 只指梦游（文本入口 `status` / `run`），反思走 `/reflect`。其余均为 additive。需求编号 `45-6-Fix-A`（内部文档） |
 | **本地后端** | 单一后端模式（`--backend local`）：agent / 会话 / 记忆 / transcript 全在本机；MemFS 由 git 版本化 |
+| **流式顺序与消息身份（0.7.0）** | 流帧带两套顺序：信封 `event_seq`（每连接单调，**送达序**）与 chunk 级 `run_id`/`seq_id`（**run 内序**）；消息 `id` 只是身份，阅读顺序的权威仍是 `conversation_messages_list`。行帧（`approval_request_message`）新增 `source_message_id`，给出它所属消息的投影身份，消费方据此归并、按 `tool_call_id` 认工具。回合的流帧不再因"当时该会话没有订阅"而丢弃：驱动回合的连接仍会收到。契约全文见下方「流式顺序契约」 |
 | **工具与配置面** | `haruyuki model` 同时识别 `HARUYUKI_*` 与裸环境名（与 `cron`/`messages`/`memory` 对齐）；`app-paths` 的路径**调用期解析**（禁止模块级 `const` 快照） |
 | **测试工具** | 单测并行化：**~11–12 min → 162–180 s**（`HARUYUKI_TEST_PARALLEL` 可调，`=0` 走串行逃生舱） |
 | **隐藏会话与维护入口（0.4.1）** | `/maintenance sessions`：只列 `hidden === true` 的会话（`hidden_only`），只读详情按"最后一条继承 + 新增段"显示、旧记录标 `boundary unknown`，`d` 二次确认后按会话 id 物理删除单条；会话记录新增 `origin`／`parent_conversation_id`／`context_mode`／`inherited_message_count`／`inherited_through_message_id`；协议补 `conversation_delete` 与 `conversation_list` 的 `include_hidden`／`hidden_only`。需求编号 `44-1`（内部文档）。**替代方案**：无——这些后台会话此前没有任何入口，也不提供批量回收／撤销／转正。未改 `AppView`、设置面与 `/resume` |
 | **整机快照导出/导入（0.4.2）** | `haruyuki export` / `haruyuki import`：把用户级根、本地后端存储、可选项目级与密钥打进**一个** `.hryk` 包（gzip tar，根级 `manifest.json` ＋ `home/` ＋ `local-backend/` ＋ 可选 `project/` ＋ `secrets.json`，零新依赖、自研 ustar+gzip）。导入先校验（tar／manifest／schemaVersion／逐条 SHA-256 与字节／条目数）通过后才要确认词，随后自动备份到 `backups/pre-import.hryk`（只留 1 份、可直接再导入）、按快照语义接管受管目录、重写 `sessionsByServer` 桶键、写回密钥、清 cron 租约与记忆仓库 git lock、幂等重装 hook；落位后任一步失败自动回滚，回滚失败给出备份绝对路径与手工命令。需求编号 `44-2`（内部文档）。**替代方案**：无——`haruyuki memory export`／`memory backup` 只管记忆仓库，不覆盖设置、会话、渠道凭据与用量账本；上游与分家后都没有整机迁移入口。**已知限制**：跨平台不还原 POSIX 权限位／属主／符号链接／可执行位（同平台往返是硬承诺）；项目级只带六项 harness 数据（不含源码与 `.env`） |
+
+#### 流式顺序契约
+
+客户端不需要第二套排序规则，但必须知道"哪一条顺序是引擎认的"：
+
+1. **`event_seq`（信封）＝送达序。** 每个出站帧在真正写入传输前分配，**每连接单调**；消费方用它排序、去重、丢弃过期帧。
+2. **`run_id` + `seq_id`（chunk）＝run 内序。** `seq_id` 从 1 起、按该 run 的发送顺序递增，只用于拼装**同一条消息**；它不是消息之间的顺序。
+3. **消息 `id` 是身份，不是顺序。** 它是本地分配序，会因压缩摘要插入、会话 fork、transcript 迁移而与"阅读顺序"不一致；**任何按消息序号排序的实现都会在第一次压缩或 fork 后静默排错**。
+4. **阅读顺序的唯一权威是 `conversation_messages_list`（源序）。** 流是生产/投递日志，不是源序通道；需要"步骤顺序始终正确"的消费方，应在回合结束后以该读取对齐。
+5. **同一条消息的 part 可以先后到达，但不得跨消息乱序。** 工具 part 可能先于其文本 part 到达；消费方不得由到达时刻推断 part 顺序，也不得据此重排已画出的消息。
+6. **行帧带 `source_message_id`。** `approval_request_message` 这类"不是消息本身"的行保留自己的 `id`（内部流水号），另用 `source_message_id` 给出它所属消息的投影身份；工具身份一律用 `tool_call_id`。
+7. **回合的流帧不会因为"那一刻没有订阅"而丢。** 驱动回合的连接即使尚未登记订阅，也会收到该回合的流帧；控制/状态帧仍按"没有订阅者即丢弃"处理，因为它们下一条快照会覆盖。传输本身关闭时队列随连接丢弃——重连是新的会话边界，消费方应重新读取会话后再画。
 
 ### E. 文档、品牌素材与法务（⑮ 批次）
 
