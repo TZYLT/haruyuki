@@ -14,6 +14,15 @@ export type StoredMessage = Message & {
   content?: unknown;
   agent_id: string;
   conversation_id: string;
+  /**
+   * Projection identity (`ui-msg-N`) of the local message this row belongs to.
+   *
+   * A row that is not itself a message (`approval_request_message`) keeps its
+   * own store id, which is not the conversation's identity. This field names
+   * the owning message so a consumer can merge the row with the message it
+   * belongs to instead of guessing from arrival order.
+   */
+  source_message_id?: string;
 };
 
 export interface LocalAgentRecord {

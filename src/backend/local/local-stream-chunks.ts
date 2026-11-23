@@ -61,18 +61,35 @@ function projectedMessageTypeForChunk(
     : "assistant_message";
 }
 
+/** Stream the owning message's identity next to the row id. */
+function withSourceMessageId(
+  stored: StoredMessage,
+  message: LocalMessage,
+): StoredMessage {
+  return { ...stored, source_message_id: message.id };
+}
+
 /** Stream canonical local segment IDs instead of transient provider identities. */
 export function canonicalizeLocalStreamChunk(
   chunk: LettaStreamingResponse,
   stored: StoredMessage,
   message: LocalMessage | undefined,
 ): StoredMessage {
+  if (message?.role !== "assistant") return stored;
+
+  const messageType = chunk.message_type;
   if (
-    message?.role !== "assistant" ||
-    (chunk.message_type !== "assistant_message" &&
-      chunk.message_type !== "reasoning_message")
-  )
-    return stored;
+    messageType !== "assistant_message" &&
+    messageType !== "reasoning_message"
+  ) {
+    // A row such as `approval_request_message` keeps the store id it has always
+    // had; that id is not the conversation's message identity, so the owner is
+    // named separately. Without it a consumer sees one step under two ids and
+    // can only draw the parts in arrival order.
+    return messageType === "approval_request_message"
+      ? withSourceMessageId(stored, message)
+      : stored;
+  }
 
   const identity = (
     chunk as unknown as Record<symbol, LocalSegmentIdentity | undefined>
@@ -94,7 +111,7 @@ export function canonicalizeLocalStreamChunk(
   // Provider OTIDs are transient and are not persisted. Leaving one here would
   // override the canonical envelope identity in assistant/reasoning consumers.
   const { otid: _otid, ...fields } = stored;
-  return { ...fields, id } as StoredMessage;
+  return withSourceMessageId({ ...fields, id } as StoredMessage, message);
 }
 
 export function attachLocalMessage<T extends object>(
