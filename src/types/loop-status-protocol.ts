@@ -30,6 +30,12 @@ export interface LoopErrorMessage extends UmiLifecycleMessageBase {
   is_terminal: boolean;
   /** Accepted inputs that failed before a child run could be created. */
   client_message_ids?: string[];
+  /**
+   * Stable machine-readable reason for a refused request, when the message is a
+   * policy answer rather than a failure. Currently `permission_mode_locked`
+   * (a scheduled run owns the conversation's tier).
+   */
+  error_code?: string;
   api_error?: LettaStreamingResponse.LettaErrorMessage;
 }
 

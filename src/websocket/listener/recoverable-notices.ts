@@ -307,6 +307,11 @@ export function emitLoopErrorNotice(
     agentId?: string | null;
     conversationId?: string | null;
     error?: unknown;
+    /**
+     * Stable machine-readable reason for a policy refusal (as opposed to a
+     * failure). Rides the frame as `error_code`; the message stays for humans.
+     */
+    errorCode?: string;
     errorInfo?: ErrorInfo;
     runErrorInfo?: RunErrorInfo;
     apiError?: LettaStreamingResponse.LettaErrorMessage;
@@ -336,6 +341,7 @@ export function emitLoopErrorNotice(
       ...(params.clientMessageIds?.length
         ? { client_message_ids: params.clientMessageIds }
         : {}),
+      ...(params.errorCode ? { error_code: params.errorCode } : {}),
       ...(decision.apiError ? { api_error: decision.apiError } : {}),
     },
     {

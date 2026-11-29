@@ -42,6 +42,10 @@ import {
   getPendingControlRequests,
   getRecoveredApprovalStateForScope,
 } from "./runtime";
+import {
+  isModeLocked,
+  PERMISSION_MODE_LOCKED,
+} from "./scheduled-turn-permission";
 import { normalizeConversationId, normalizeCwdAgentId } from "./scope";
 import type { ListenerTransport } from "./transport";
 import { setCommandLoopStatus } from "./turn-status";
@@ -91,6 +95,26 @@ export function handleModeChange(
   try {
     const agentId = scope?.agent_id ?? null;
     const conversationId = scope?.conversation_id ?? "default";
+
+    // A scheduled run owns this conversation's tier for its whole window
+    // (`scheduled-turn-permission.ts`). Refuse before materializing any state,
+    // so a write that is never accepted cannot leave an entry behind, and say
+    // why with a stable marker instead of looking like a silent no-op.
+    if (isModeLocked(runtime, agentId, conversationId)) {
+      emitLoopErrorNotice(socket, runtime, {
+        message: `${PERMISSION_MODE_LOCKED}: a scheduled run owns this conversation's permission tier, so the change was not applied`,
+        stopReason: "error",
+        isTerminal: false,
+        errorCode: PERMISSION_MODE_LOCKED,
+        agentId: scope?.agent_id,
+        conversationId: scope?.conversation_id,
+      });
+      // Re-project the authoritative state: a client that painted the change
+      // optimistically corrects itself on this frame, and the lock is visible.
+      emitDeviceStatusUpdate(socket, runtime, scope);
+      return;
+    }
+
     const current = getOrCreateConversationPermissionModeStateRef(
       runtime,
       agentId,

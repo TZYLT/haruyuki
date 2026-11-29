@@ -41,10 +41,18 @@ import { debugWarn } from "@/utils/debug";
 import {
   DEFAULT_TIMEOUT_MINUTES,
   DEFAULT_WAIT_MINUTES,
+  FAIL_CLOSED_PERMISSION_TIER,
   type PermissionTier,
   type RunOutcome,
   type ScheduleTaskV2,
 } from "./cron-types";
+
+/**
+ * Re-exported so a caller that only knows this policy module (F-05 M2 F13) can
+ * keep importing the tier from here; the value lives with the other tier
+ * defaults in `cron-types.ts`.
+ */
+export { FAIL_CLOSED_PERMISSION_TIER };
 
 /**
  * Commands a scheduled task may run. Fixed by Q-17: only commands that finish
@@ -63,16 +71,6 @@ const PERMISSION_TIERS: readonly PermissionTier[] = [
   "acceptEdits",
   "unrestricted",
 ];
-
-/**
- * The tier an unreadable/unknown stored value executes with (F-05 M2 F13).
- *
- * Creation defaults stay `DEFAULT_PERMISSION_TIER` (`unrestricted`): a *new*
- * task the user asked for. A record we cannot parse is different — it must not
- * fail open to the most permissive tier, so it runs as `standard` (the
- * least-privileged tier that can still do the work).
- */
-export const FAIL_CLOSED_PERMISSION_TIER: PermissionTier = "standard";
 
 const RUN_OUTCOMES: readonly RunOutcome[] = [
   "success",

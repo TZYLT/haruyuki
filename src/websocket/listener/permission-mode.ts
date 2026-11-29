@@ -20,12 +20,14 @@ import type { ListenerRuntime } from "./types";
 export type ConversationPermissionModeState = {
   mode: PermissionMode;
   /**
-   * True for the duration of one scheduled run (F-05 Q-51).
+   * True for the duration of one scheduled turn (F-05 Q-51).
    *
-   * The F-05 task runner writes the task's tier into `mode` and this flag
-   * together, and restores both when the run ends. While set, the permission
-   * checker denies every `ask` instead of building an approval request: nobody
-   * is at the keyboard, and a pending approval would hang the run.
+   * Carried by the **detached** turn state a scheduled run hands to its turn
+   * (`scheduled-turn-permission.ts`); a run never writes it — or `mode` — on the
+   * stored per-conversation state above, so the user's preference is not
+   * overwritten and needs no restore. While set, the permission checker denies
+   * every `ask` instead of building an approval request: nobody is at the
+   * keyboard, and a pending approval would hang the run.
    */
   unattended?: boolean;
 };
@@ -42,6 +44,16 @@ export function getPermissionModeScopeKey(
   return `conversation:${normalizedConversationId}`;
 }
 
+/**
+ * The state a conversation without a stored preference reads.
+ *
+ * This is a **fallback, not a preserved tier**: it follows the mutable global
+ * mode at read time (`permissionMode.getMode()`, set from settings/CLI at
+ * startup), so a scope that never wrote a tier reports the session default —
+ * which another process may report differently. A conversation that *did* write
+ * one keeps its own entry until `pruneConversationPermissionModeStateIfDefault`
+ * drops it, and that prune compares against the same mutable global value.
+ */
 function createDefaultPermissionModeState(): ConversationPermissionModeState {
   return {
     mode: globalPermissionMode.getMode(),

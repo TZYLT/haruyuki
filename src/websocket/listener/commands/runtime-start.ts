@@ -37,6 +37,10 @@ import {
 import { scheduleQueuePump } from "@/websocket/listener/queue";
 import { isRuntimeStartCommand } from "@/websocket/listener/runtime-start-validation";
 import { assertRuntimeWorkspaceSandboxChangeAllowed } from "@/websocket/listener/runtime-workspace-sandbox";
+import {
+  isModeLocked,
+  PERMISSION_MODE_LOCKED,
+} from "@/websocket/listener/scheduled-turn-permission";
 import type {
   ConversationRuntime,
   ListenerConnectionId,
@@ -125,6 +129,12 @@ function sendRuntimeStartResponse(
     conversation: Conversation | null;
     created: CreatedResources;
     error?: string;
+    /** Present only when the command asked for a tier. */
+    mode_applied?: boolean;
+    /** Lock at the tier decision moment. Present with `mode_applied`. */
+    permission_mode_locked?: boolean;
+    /** Stable marker for a refused tier change (`permission_mode_locked`). */
+    error_code?: string;
   },
 ): boolean {
   return context.safeSocketSend(
@@ -351,12 +361,12 @@ async function applyRuntimeStartConversationSourceTags(
   } as ConversationUpdateBody);
 }
 
-async function applyRuntimeStartState(
+export async function applyRuntimeStartState(
   parsed: RuntimeStartCommand,
   context: RuntimeStartCommandContext,
   scope: RuntimeStartScope,
   scopedRuntime: ConversationRuntime,
-): Promise<void> {
+): Promise<RuntimeStartTierDecision> {
   if (parsed.execution_settings !== undefined) {
     if (
       (scopedRuntime.turnLifecycle.kind !== "idle" ||
@@ -414,18 +424,36 @@ async function applyRuntimeStartState(
     );
   }
 
+  let modeApplied = false;
+  let permissionModeLocked = false;
   if (parsed.mode) {
     const mode = migratePermissionMode(parsed.mode);
     if (!mode) {
       throw new Error(`Unsupported permission mode: ${parsed.mode}`);
     }
-    const state = getOrCreateConversationPermissionModeStateRef(
+    // A scheduled run owns this conversation's tier for its whole window. The
+    // request is refused for the tier only — the start, cwd and the rest of the
+    // state still apply — and the response says so with a stable marker, the
+    // same one `change_device_state` answers with.
+    // Snapshot the lock once, where the decision is made: the reply must
+    // describe *this* moment. Re-reading it while building the response would
+    // let a run that starts or ends in between contradict the decision it
+    // reports (refused but "unlocked", or applied and "locked").
+    permissionModeLocked = isModeLocked(
       context.runtime,
       scope.agent_id,
       scope.conversation_id,
     );
-    state.mode = mode;
-    persistPermissionModeMapForRuntime(context.runtime);
+    if (!permissionModeLocked) {
+      const state = getOrCreateConversationPermissionModeStateRef(
+        context.runtime,
+        scope.agent_id,
+        scope.conversation_id,
+      );
+      state.mode = mode;
+      persistPermissionModeMapForRuntime(context.runtime);
+      modeApplied = true;
+    }
   }
 
   if (parsed.cwd !== undefined || workspaceSandbox) {
@@ -439,6 +467,43 @@ async function applyRuntimeStartState(
       statusSocket: context.socket,
     });
   }
+
+  return { modeApplied, permissionModeLocked };
+}
+
+/**
+ * What the tier half of a start decided, at the instant it decided it.
+ *
+ * `permissionModeLocked` is a **snapshot**: the reply describes the decision
+ * moment, not the current lock. `device_status` is the live authority — it is
+ * pushed on both lock transitions — and the two can legitimately differ once a
+ * scheduled run starts or ends after this decision.
+ */
+type RuntimeStartTierDecision = {
+  modeApplied: boolean;
+  permissionModeLocked: boolean;
+};
+
+/**
+ * The reply's tier fields, built from the decision snapshot.
+ *
+ * Nothing here reads the live lock, so interleaving a lock transition between
+ * the decision and the reply cannot produce a self-contradicting answer.
+ */
+export function buildRuntimeStartTierFields(
+  requestedMode: string | undefined,
+  decision: RuntimeStartTierDecision,
+): {
+  mode_applied?: boolean;
+  permission_mode_locked?: boolean;
+  error_code?: string;
+} {
+  if (!requestedMode) return {};
+  return {
+    mode_applied: decision.modeApplied,
+    permission_mode_locked: decision.permissionModeLocked,
+    ...(decision.modeApplied ? {} : { error_code: PERMISSION_MODE_LOCKED }),
+  };
 }
 
 export async function handleRuntimeStartCommand(
@@ -491,7 +556,12 @@ export async function handleRuntimeStartCommand(
       runtimeScope.agent_id,
       runtimeScope.conversation_id,
     );
-    await applyRuntimeStartState(parsed, context, runtimeScope, scopedRuntime);
+    const startState = await applyRuntimeStartState(
+      parsed,
+      context,
+      runtimeScope,
+      scopedRuntime,
+    );
     assertConnectionOpen();
     subscribeListenerConnection(context.runtime, connectionId, runtimeScope);
     registerRuntimeExternalTools(
@@ -519,6 +589,11 @@ export async function handleRuntimeStartCommand(
       agent,
       conversation,
       created,
+      // Only when the caller asked for a usable tier: a client that never sends
+      // `mode` sees exactly the fields it saw before. The gate matches the one
+      // `applyRuntimeStartState` used, so an empty value reports nothing.
+      // Built from the decision snapshot: see `buildRuntimeStartTierFields`.
+      ...buildRuntimeStartTierFields(parsed.mode, startState),
     });
     shouldReplayState = startResponseSent && !parsed.wait_for_replay;
   } catch (error) {

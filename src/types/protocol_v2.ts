@@ -513,6 +513,13 @@ export interface DeviceStatus {
   mod_commands?: ModCommandInfo[];
   /** P-04 permission rules with the scope each came from; omitted when there are none. */
   permission_rules?: PermissionRuleWire[];
+  /**
+   * Authoritative: a scheduled run owns this conversation's tier, so both tier
+   * write entry points refuse with `error_code: "permission_mode_locked"`.
+   * A fully scoped status (agent and conversation) always reports it, explicit
+   * `false` when free; unscoped and agent-only status omit it.
+   */
+  permission_mode_locked?: boolean;
 }
 
 /** A mod-contributed slash command advertised to clients for rendering. */

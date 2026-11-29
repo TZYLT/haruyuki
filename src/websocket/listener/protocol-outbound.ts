@@ -59,6 +59,7 @@ import {
   hasInterruptedCacheForScope,
   safeEmitWsEvent,
 } from "./runtime";
+import { buildPermissionModeLockedField } from "./scheduled-turn-permission";
 import {
   resolveRuntimeScope,
   resolveScopedAgentId,
@@ -246,6 +247,7 @@ export function buildDeviceStatus(
     is_online: transport ? isListenerTransportOpen(transport) : false,
     is_processing: !!conversationRuntime?.isProcessing,
     current_permission_mode: conversationPermissionModeState.mode,
+    ...buildPermissionModeLockedField(listener, scope, agentId, conversationId),
     current_working_directory: resolvedCwd,
     git_context: deviceGitContextCache.read(resolvedCwd),
     letta_code_version: process.env.npm_package_version || null,

@@ -17,6 +17,7 @@ import {
   evictConversationRuntimeIfIdle,
   getConversationRuntime,
 } from "./runtime";
+import { withScheduledTurnPermission } from "./scheduled-turn-permission";
 import { getListenerTransportKind, type ListenerTransport } from "./transport";
 import { handleIncomingMessage } from "./turn";
 import type {
@@ -56,13 +57,19 @@ export function createConnectionTurnProcessor(
       queuedTurn.conversationId,
     );
     if (!queuedTurn.connectionId) {
-      await handleIncomingMessage(
-        queuedTurn,
-        getOrCreateProcessTransport(runtime),
-        scopedRuntime,
-        undefined,
-        undefined,
-        dequeuedBatch.batchId,
+      // Bind this batch's scheduled-run tier (if it carries one) to the turn
+      // that is about to start; `turn.ts` takes it and nothing shared is
+      // written. The wrapper releases the binding when the dispatch returns, so
+      // a batch that never starts a turn cannot leave one behind.
+      await withScheduledTurnPermission(runtime, dequeuedBatch, () =>
+        handleIncomingMessage(
+          queuedTurn,
+          getOrCreateProcessTransport(runtime),
+          scopedRuntime,
+          undefined,
+          undefined,
+          dequeuedBatch.batchId,
+        ),
       );
       return;
     }
@@ -73,13 +80,15 @@ export function createConnectionTurnProcessor(
       );
       return;
     }
-    await handleIncomingMessage(
-      queuedTurn,
-      getOrCreateProcessTransport(runtime),
-      scopedRuntime,
-      connection.options.onStatusChange,
-      connection.id,
-      dequeuedBatch.batchId,
+    await withScheduledTurnPermission(runtime, dequeuedBatch, () =>
+      handleIncomingMessage(
+        queuedTurn,
+        getOrCreateProcessTransport(runtime),
+        scopedRuntime,
+        connection.options.onStatusChange,
+        connection.id,
+        dequeuedBatch.batchId,
+      ),
     );
   };
 }

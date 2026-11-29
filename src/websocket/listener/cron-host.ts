@@ -56,16 +56,14 @@ import {
 } from "@/usage/scheduled-run-context";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { ensureConversationQueueRuntime } from "@/websocket/listener/conversation-runtime";
-import {
-  type ConversationPermissionModeState,
-  getOrCreateConversationPermissionModeStateRef,
-} from "@/websocket/listener/permission-mode";
+import { emitDeviceStatusUpdate } from "@/websocket/listener/protocol-outbound";
 import { scheduleQueuePump } from "@/websocket/listener/queue";
 import {
   getActiveRuntime,
   getConversationRuntime,
   getOrCreateConversationRuntime,
 } from "@/websocket/listener/runtime";
+import { installScheduledRunPermission } from "@/websocket/listener/scheduled-turn-permission";
 import type { ListenerTransport } from "@/websocket/listener/transport";
 import type {
   ConversationRuntime,
@@ -422,27 +420,40 @@ function taskRef(task: ScheduleTaskV2, conversationId: string | null) {
 }
 
 /**
- * The permission state is per conversation and shared with the user's own
- * turns, so both fields are written for the run and restored afterwards.
+ * The run owns the conversation's permission *tier* for its whole window, but
+ * never the user's preference.
  *
- * Restoration is compare-and-restore (F-05 M2 F9): only a field the run still
- * owns is put back. If the user changed the mode while the run was in flight,
- * their newer choice wins instead of being silently overwritten by the state
- * that preceded the run.
+ * The tier travels as turn-level state (`scheduled-turn-permission.ts`): the
+ * batch that carries this run's queue item gets a detached state, and nothing
+ * writes `permissionModeByConversation`. That is what makes replay,
+ * cancellation and completion harmless — the cleanup's prune/persist only ever
+ * see the user's own value.
+ *
+ * While the registration is live, the conversation is locked for tier writes,
+ * so a client cannot race the run with a change it could not observe. The
+ * status push at both ends is how the client learns the lock flipped.
  */
-function applyRunPermissionState(
-  state: ConversationPermissionModeState,
+function registerRunPermission(
+  listener: ListenerRuntime,
+  transport: ListenerTransport,
+  run: { runId: string; agentId: string; conversationId: string },
   tier: ReturnType<typeof resolveTaskPermissionTier>,
-): () => void {
-  const previousMode = state.mode;
-  const previousUnattended = state.unattended;
-  const runMode = permissionModeForTier(tier);
-  state.mode = runMode;
-  state.unattended = true;
-  return () => {
-    if (state.mode === runMode) state.mode = previousMode;
-    if (state.unattended === true) state.unattended = previousUnattended;
+): { release: () => void } {
+  const scope = {
+    agent_id: run.agentId,
+    conversation_id: run.conversationId,
   };
+  const release = installScheduledRunPermission(
+    listener,
+    {
+      runId: run.runId,
+      agentId: run.agentId,
+      conversationId: run.conversationId,
+      mode: permissionModeForTier(tier),
+    },
+    () => emitDeviceStatusUpdate(transport, listener, scope),
+  );
+  return { release };
 }
 
 export function createListenerCronRunner(
@@ -635,13 +646,10 @@ export function createListenerCronRunner(
       };
     }
 
-    const permissionState = getOrCreateConversationPermissionModeStateRef(
+    const runPermission = registerRunPermission(
       listener,
-      task.agentId,
-      scopedConversationId,
-    );
-    const restorePermissionState = applyRunPermissionState(
-      permissionState,
+      transport,
+      { runId, agentId: task.agentId, conversationId: scopedConversationId },
       resolveTaskPermissionTier(task),
     );
     let observed: TurnTerminalObserver | null = null;
@@ -716,7 +724,7 @@ export function createListenerCronRunner(
       // this conversation (the writer's gate is a peek, so nothing else clears it).
       clearScheduledRunContext(scopedConversationId);
       observed?.dispose();
-      restorePermissionState();
+      runPermission.release();
     }
   };
 

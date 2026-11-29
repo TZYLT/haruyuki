@@ -43,6 +43,10 @@ import {
   getOrCreateConversationRuntime,
   setActiveRuntime,
 } from "@/websocket/listener/runtime";
+import {
+  bindScheduledTurnPermission,
+  takeScheduledTurnPermissionState,
+} from "@/websocket/listener/scheduled-turn-permission";
 import { notifyStreamObservers } from "@/websocket/listener/stream-observers";
 import { LocalListenerTransport } from "@/websocket/listener/transport";
 import {
@@ -825,8 +829,13 @@ describe("listener cron runner: terminal correlation (F5)", () => {
 
 describe("listener cron runner: permission state (F9)", () => {
   test("a user mode change during the run survives the restore", async () => {
+    let turnState: { mode?: string; unattended?: boolean } | undefined;
     const { runner } = makeRunner({
       processQueuedTurn: async (queuedTurn, batch) => {
+        // The turn runs at the task's tier through a detached state (Q-51), not
+        // by owning the conversation's preference.
+        bindScheduledTurnPermission(listener, batch);
+        turnState = takeScheduledTurnPermissionState(listener, batch.batchId);
         // Simulate the user switching mode while the scheduled turn runs.
         const state = getOrCreateConversationPermissionModeStateRef(
           listener,
@@ -848,9 +857,11 @@ describe("listener cron runner: permission state (F9)", () => {
       "agent-1",
       "conv-1",
     );
+    expect(turnState).toEqual({ mode: "unrestricted", unattended: true });
     // The user's newer choice wins; the run's tier is not restored over it.
     expect(state.mode).toBe("standard");
-    // The run's unattended flag is still cleared.
+    // The run never owned the stored state, so there is nothing to restore and
+    // no leftover `unattended` on the user's preference.
     expect(state.unattended).toBeUndefined();
   });
 });

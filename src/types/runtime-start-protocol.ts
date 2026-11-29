@@ -63,6 +63,27 @@ export interface RuntimeStartResponseMessage {
   execution_settings?: RuntimeExecutionSettings;
   created: { agent: boolean; conversation: boolean };
   error?: string;
+  /**
+   * Tier write result for a request with a non-empty `mode`. A request with no
+   * mode omits all three fields.
+   *
+   * `permission_mode_locked` records the lock at the decision moment. When it is
+   * true a scheduled run owns the conversation's tier, so `mode_applied` is
+   * false, the tier was not written, and `error_code` carries
+   * `permission_mode_locked`. When the tier was written, `mode_applied` is true
+   * and `error_code` is absent — that field exists only to name a refusal, and a
+   * refusal never travels as the reply's `error` string, because the start
+   * itself succeeded.
+   *
+   * `permission_mode_locked` is the lock **at the decision moment**, not the
+   * latest lock: a scheduled run may start or end before this reply is read.
+   * `device_status.permission_mode_locked` is the live authority (pushed on both
+   * transitions), so a client that sees the two disagree should trust the
+   * status.
+   */
+  error_code?: string;
+  mode_applied?: boolean;
+  permission_mode_locked?: boolean;
 }
 
 export interface RuntimeStartCreateAgentOptions {

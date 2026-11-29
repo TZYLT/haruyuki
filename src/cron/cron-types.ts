@@ -379,6 +379,18 @@ export interface ScheduleFileData {
 
 /** Legacy and `wake`-created tasks keep the old behaviour (Q-53). */
 export const DEFAULT_PERMISSION_TIER: PermissionTier = "unrestricted";
+
+/**
+ * The tier a scheduled run executes with when its own tier is unknown.
+ *
+ * Creation defaults stay `DEFAULT_PERMISSION_TIER` (`unrestricted`): a *new*
+ * task the user asked for. A record we cannot parse, or a dequeued item whose
+ * owning run is gone, is different — it must not fail open to the most
+ * permissive tier, so it runs as `standard` (the least-privileged tier that can
+ * still do the work).
+ */
+export const FAIL_CLOSED_PERMISSION_TIER: PermissionTier = "standard";
+
 /** R-5.5.2 default, `0` means unlimited. */
 export const DEFAULT_TIMEOUT_MINUTES = 30;
 /** R-5.7.3 default wait for a busy target conversation. */

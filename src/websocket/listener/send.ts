@@ -38,13 +38,13 @@ import {
   createListenerModEvents,
   ensureListenerModAdaptersForAgent,
 } from "./mod-adapter";
-import { getOrCreateConversationPermissionModeStateRef } from "./permission-mode";
 import { emitDequeuedUserMessage, emitRetryDelta } from "./protocol-outbound";
 import { consumeQueuedTurn } from "./queue";
 import {
   drainRecoveryStreamWithEmission,
   isApprovalToolCallDesyncError,
 } from "./recovery";
+import { getTurnPermissionState } from "./scheduled-turn-permission";
 import { injectQueuedSkillContent } from "./skill-injection";
 import type { ListenerTransport } from "./transport";
 import {
@@ -419,7 +419,10 @@ export async function resolveStaleApprovals(
     agentId: runtime.agentId,
     conversationId: recoveryConversationId,
     workingDirectory: recoveryWorkingDirectory,
-    permissionModeState: getOrCreateConversationPermissionModeStateRef(
+    // The turn's own state: a scheduled turn hands its detached tier and the
+    // unattended flag here, so a recovered approval is classified like the rest
+    // of that turn instead of at the user's preference.
+    permissionModeState: getTurnPermissionState(
       runtime.listener,
       runtime.agentId,
       runtime.conversationId,

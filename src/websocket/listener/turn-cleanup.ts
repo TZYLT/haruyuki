@@ -11,6 +11,7 @@ import {
   emitDeviceStatusIfOpen,
   emitProtocolV2Message,
 } from "./protocol-outbound";
+import { releaseTurnPermissionState } from "./scheduled-turn-permission";
 import { isListenerTransportOpen } from "./transport";
 import type { ConversationRuntime } from "./types";
 
@@ -23,6 +24,14 @@ export async function runListenerTurnCleanup(params: {
 }): Promise<void> {
   const { runtime, agentId, normalizedAgentId, conversationId, finalized } =
     params;
+
+  // A scheduled turn's detached state dies with the turn. Leaving it behind
+  // would make the conversation's next turn read the task tier and `unattended`.
+  releaseTurnPermissionState(
+    runtime.listener,
+    normalizedAgentId ?? agentId ?? null,
+    conversationId,
+  );
 
   if (runtime.transientChannelRuntimeTools) {
     if (agentId) {

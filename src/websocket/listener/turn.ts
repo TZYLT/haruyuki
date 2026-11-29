@@ -54,6 +54,7 @@ import {
   clearRecoveredApprovalStateForScope,
   evictConversationRuntimeIfIdle,
 } from "./runtime";
+import { takeScheduledTurnPermissionState } from "./scheduled-turn-permission";
 import { normalizeCwdAgentId } from "./scope";
 import { markAwaitingAcceptedApprovalContinuationRunId } from "./send";
 import { injectQueuedSkillContent } from "./skill-injection";
@@ -144,11 +145,13 @@ async function handleIncomingMessageInner(
     agentId,
     conversationId,
   );
-  const turnPermissionModeState = getOrCreateConversationPermissionModeStateRef(
-    runtime.listener,
-    agentId,
-    conversationId,
-  );
+  const turnPermissionModeState =
+    takeScheduledTurnPermissionState(runtime.listener, dequeuedBatchId) ??
+    getOrCreateConversationPermissionModeStateRef(
+      runtime.listener,
+      agentId,
+      conversationId,
+    );
   let postStopApprovalRecoveryRetries = 0,
     deploymentRecoveryAttempts = 0,
     llmApiErrorRetries = 0,

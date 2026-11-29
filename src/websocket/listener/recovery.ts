@@ -44,7 +44,6 @@ import {
   recordToolCallResults,
   recordToolCallStarts,
 } from "./pending-tool-calls";
-import { getOrCreateConversationPermissionModeStateRef } from "./permission-mode";
 import {
   emitCanonicalMessageDelta,
   emitDequeuedUserMessage,
@@ -60,6 +59,7 @@ import {
   clearRecoveredApprovalState,
   hasInterruptedCacheForScope,
 } from "./runtime";
+import { getTurnPermissionState } from "./scheduled-turn-permission";
 import { ensureSecretsHydratedForAgent } from "./secrets-sync";
 import type { ListenerTransport } from "./transport";
 import {
@@ -583,7 +583,10 @@ async function executeRecoveredApprovalContinuation(params: {
         agentId: recovered.agentId,
         conversationId: recovered.conversationId,
         workingDirectory,
-        permissionModeState: getOrCreateConversationPermissionModeStateRef(
+        // Same source of truth as the owning turn: inside a scheduled turn this
+        // is the task tier with `unattended`, so the recovered batch cannot run
+        // wider than the turn that resumed it.
+        permissionModeState: getTurnPermissionState(
           runtime.listener,
           recovered.agentId,
           recovered.conversationId,
