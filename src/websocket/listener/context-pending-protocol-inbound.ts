@@ -7,8 +7,9 @@ import { isObjectRecord } from "./protocol-validation";
  * Same shape as `compaction-protocol-inbound.ts`: accept `unknown`, check the
  * discriminant and every field the handler relies on, and narrow — no `as`
  * assertion, because a guard that trusts its input is not a guard (§7.1).
- * `protocol-inbound.ts` (pinned) adds this to the `parseServerMessage` OR-chain;
- * until B-08 wires it, only this module and its test call it.
+ * `protocol-inbound.ts` (pinned) adds this to the `parseServerMessage` OR-chain,
+ * and `message-router.ts` dispatches the command to its handler — so the claim
+ * is reachable over the wire, not only from this module's test.
  */
 
 function isNonEmptyString(value: unknown): value is string {
