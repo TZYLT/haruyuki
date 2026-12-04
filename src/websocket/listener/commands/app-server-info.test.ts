@@ -55,9 +55,47 @@ describe("app-server info protocol", () => {
         runtime_external_tools_update: true,
         structured_outputs: false,
         write_file_base64: true,
+        mod_command_receipts: true,
         split_channels: false,
       },
     });
+  });
+
+  test("advertises request-correlated receipts for every command", () => {
+    // The flag is how a client tells an engine that answers every
+    // `execute_command` on `execute_command_response` (mod commands included)
+    // from one that only broadcasts the transcript frame.
+    for (const backend of ["local", "api"] as const) {
+      const response = buildAppServerInfoResponse(
+        { type: "app_server_info", request_id: `info-receipts-${backend}` },
+        { backend, version: "0.7.0" },
+      );
+      expect(response.capabilities.mod_command_receipts).toBe(true);
+    }
+  });
+
+  test("mod_command_receipts stays an optional boolean capability", () => {
+    const response = buildAppServerInfoResponse(
+      { type: "app_server_info", request_id: "info-receipts-guard" },
+      { backend: "local", version: "0.7.0" },
+    );
+    const olderCapabilities: Record<string, unknown> = {
+      ...response.capabilities,
+    };
+    delete olderCapabilities.mod_command_receipts;
+    // An engine from before the patch omits the key and must stay valid.
+    expect(
+      isAppServerInfoResponseMessage({
+        ...response,
+        capabilities: olderCapabilities,
+      }),
+    ).toBe(true);
+    expect(
+      isAppServerInfoResponseMessage({
+        ...response,
+        capabilities: { ...response.capabilities, mod_command_receipts: "yes" },
+      }),
+    ).toBe(false);
   });
 
   test("advertises base64 write_file support on both backends", () => {

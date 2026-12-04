@@ -39,6 +39,7 @@ export function buildAppServerInfoResponse(
       runtime_external_tools_update: true,
       structured_outputs: options.backend === "api",
       write_file_base64: true,
+      mod_command_receipts: true,
       split_channels: false,
     },
   };

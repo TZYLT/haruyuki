@@ -236,6 +236,7 @@ async function handleIncomingMessageInner(
     return true;
   };
   try {
+    msg.onTurnAdmitted?.();
     runtime.lastTerminalLoopErrorMessage = null;
     runtime.lastTerminalLoopErrorRunId = null;
     setTurnLoopStatus(runtime, turnLease, "SENDING_API_REQUEST", {

@@ -42,6 +42,7 @@ import type {
 } from "@/types/protocol_v2";
 import type { CompactionTopicReport } from "@/types/task-control-protocol";
 import { debugLog } from "@/utils/debug";
+import { getListenerBlockedReason } from "@/websocket/helpers/listener-queue-adapter";
 import { handleDreamTextCommand } from "./commands/dream";
 import { markSecretsReminderRefreshPending } from "./commands/secrets";
 import { getConversationWorkingDirectory } from "./cwd";
@@ -60,12 +61,15 @@ import {
   beginExternalToolNotificationReset,
   clearConversationRuntimeState,
   emitListenerStatus,
+  getPendingControlRequestCount,
   invalidateExternalToolNotifications,
 } from "./runtime";
+import { resolveRuntimeScope } from "./scope";
 import {
   ensureSecretsHydratedForAgent,
   invalidateSecretsCacheForAgent,
 } from "./secrets-sync";
+import { isListenerTransportOpen } from "./transport";
 import { handleIncomingMessage } from "./turn";
 import { buildMaybeLaunchReflectionSubagent } from "./turn-events";
 import type { ConversationRuntime, StartListenerOptions } from "./types";
@@ -311,6 +315,10 @@ export async function handleExecuteCommand(
  * Run a mod-registered slash command and surface its result. Mirrors the TUI
  * mod command path: `output` is shown as command output, `handled` closes
  * silently, and `prompt` injects a user turn through the normal message flow.
+ *
+ * Every result also answers on the request/response channel built-in commands
+ * use: `slash_command_end` is a broadcast frame with no request identity, while
+ * `execute_command_response` echoes the caller's `request_id` to its socket.
  */
 async function handleModCommand(
   modCommand: ModCommand,
@@ -330,39 +338,57 @@ async function handleModCommand(
     args: trimmedArgs ?? "",
     rawInput: input,
   });
+  const refuse = (output: string): void => {
+    emitSlashCommandEnd(socket, conversationRuntime, scope, {
+      command_id: command.command_id,
+      input,
+      output,
+      success: false,
+    });
+    emitExecuteCommandResponse(socket, command, { success: false, output });
+  };
 
   if (result.type === "prompt") {
     if (!modCommand.showInTranscript) {
-      emitSlashCommandEnd(socket, conversationRuntime, scope, {
-        command_id: command.command_id,
-        input,
-        output: `/${modCommand.id} returned a prompt with showInTranscript: false. Hidden mod commands must return output or handled.`,
-        success: false,
-      });
+      refuse(
+        `/${modCommand.id} returned a prompt with showInTranscript: false. Hidden mod commands must return output or handled.`,
+      );
       return;
     }
 
     const agentId = conversationRuntime.agentId;
     if (!agentId) {
-      emitSlashCommandEnd(socket, conversationRuntime, scope, {
-        command_id: command.command_id,
-        input,
-        output: `No agent available to run /${modCommand.id}.`,
-        success: false,
-      });
+      refuse(`No agent available to run /${modCommand.id}.`);
       return;
     }
 
-    emitSlashCommandEnd(socket, conversationRuntime, scope, {
-      command_id: command.command_id,
-      input,
-      output: `Running /${modCommand.id}...`,
-      success: true,
-    });
+    // Re-check after the handler's await: a turn or an approval may own the
+    // conversation by now, and the injection must not steal it.
+    const refusal = getModPromptRefusal(conversationRuntime, modCommand.id);
+    if (refusal) {
+      refuse(refusal);
+      return;
+    }
 
+    if (!isListenerTransportOpen(socket)) return;
+    let admitted = false;
     await handleIncomingMessage(
       {
         type: "message",
+        onTurnAdmitted() {
+          admitted = true;
+          const output = `Running /${modCommand.id}...`;
+          emitExecuteCommandResponse(socket, command, {
+            success: true,
+            output,
+          });
+          emitSlashCommandEnd(socket, conversationRuntime, scope, {
+            command_id: command.command_id,
+            input,
+            output,
+            success: true,
+          });
+        },
         agentId,
         conversationId: conversationRuntime.conversationId,
         messages: [
@@ -377,16 +403,48 @@ async function handleModCommand(
       conversationRuntime,
       opts.onStatusChange,
       opts.connectionId,
-    );
+    ).catch((error) => {
+      if (!admitted) throw error;
+      debugLog("commands", "mod prompt turn rejected:", error);
+    });
     return;
   }
 
+  const output = result.type === "output" ? result.output : "";
+  const success = result.type === "output" ? (result.success ?? true) : true;
   emitSlashCommandEnd(socket, conversationRuntime, scope, {
     command_id: command.command_id,
     input,
-    output: result.type === "output" ? result.output : "",
-    success: result.type === "output" ? (result.success ?? true) : true,
+    output,
+    success,
   });
+  emitExecuteCommandResponse(socket, command, { success, output });
+}
+
+/** Why a mod `prompt` cannot start its turn now, or null when it can. Reuses
+ * the queue's gate, so a refusal here is one turn admission would produce. */
+function getModPromptRefusal(
+  conversationRuntime: ConversationRuntime,
+  commandId: string,
+): string | null {
+  const scope = resolveRuntimeScope(conversationRuntime.listener, {
+    agent_id: conversationRuntime.agentId,
+    conversation_id: conversationRuntime.conversationId,
+  });
+  const reason = getListenerBlockedReason(
+    conversationRuntime.turnLifecycle.snapshot(),
+    scope
+      ? getPendingControlRequestCount(conversationRuntime.listener, scope)
+      : 0,
+  );
+  if (!reason) return null;
+  const states: Record<string, string> = {
+    pending_approvals: "a tool approval is waiting for a decision",
+    command_running: "another command is already running",
+    interrupt_in_progress: "the conversation is still stopping its turn",
+  };
+  const state = states[reason] ?? "a turn is already running";
+  return `/${commandId} returned a prompt, but ${state}; no turn was started.`;
 }
 
 export async function handleReloadCommand(
@@ -443,13 +501,19 @@ function emitExecuteCommandResponse(
     topic_report?: CompactionTopicReport;
   },
 ): void {
-  socket.send(
-    JSON.stringify({
-      type: "execute_command_response",
-      request_id: command.request_id,
-      ...result,
-    }),
-  );
+  // Asking socket only: a closed origin drops the receipt (no replay) silently.
+  if (!isListenerTransportOpen(socket)) return;
+  try {
+    socket.send(
+      JSON.stringify({
+        type: "execute_command_response",
+        request_id: command.request_id,
+        ...result,
+      }),
+    );
+  } catch (error) {
+    debugLog("commands", "execute_command_response send failed:", error);
+  }
 }
 
 /**

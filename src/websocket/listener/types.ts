@@ -71,6 +71,8 @@ export type SyncReplayOptions = {
 
 export interface IncomingMessage {
   type: "message";
+  /** In-process receipt callback after the listener claims this turn. */
+  onTurnAdmitted?: () => void;
   /**
    * Transport connection that delivered this message. Queueing carries this
    * identity through to the turn so approvals and other interactive requests

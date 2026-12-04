@@ -28,6 +28,13 @@ export interface AppServerInfoResponseMessage {
     structured_outputs?: boolean;
     /** `write_file` accepts `encoding: "base64"`, `append`, and `move_to`. */
     write_file_base64?: boolean;
+    /**
+     * Every `execute_command` is answered on `execute_command_response`, so a
+     * caller can wait for its own `request_id` receipt. Mod-registered commands
+     * are included; without the flag a client may run one on an engine that
+     * only broadcasts the transcript frame and never answers.
+     */
+    mod_command_receipts?: boolean;
     split_channels: boolean;
   };
 }
@@ -75,6 +82,8 @@ export function isAppServerInfoResponseMessage(
       typeof capabilityRecord.structured_outputs === "boolean") &&
     (capabilityRecord.write_file_base64 === undefined ||
       typeof capabilityRecord.write_file_base64 === "boolean") &&
+    (capabilityRecord.mod_command_receipts === undefined ||
+      typeof capabilityRecord.mod_command_receipts === "boolean") &&
     typeof capabilityRecord.split_channels === "boolean"
   );
 }
