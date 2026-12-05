@@ -224,3 +224,69 @@ describe("workflow execution registry", () => {
     expect(calls).toBe(1);
   });
 });
+
+describe("workflow execution ownership", () => {
+  afterEach(() => __resetWorkflowExecutionsForTests());
+
+  const SCOPE = { agentId: "agent-a", conversationId: "conv-a" };
+
+  function registerScoped(
+    taskId: string,
+    scope?: { agentId: string; conversationId: string },
+    startedAt = 1_000,
+  ): void {
+    registerWorkflowExecution({
+      taskId,
+      executionDir: "/runs/wf",
+      outputFile: "/runs/wf/out.log",
+      meta: META,
+      startedAt,
+      ...(scope ? { runtimeScope: scope } : {}),
+    });
+  }
+
+  test("keeps the owner on the snapshot, including after the run finishes", () => {
+    registerScoped("workflow_1", SCOPE);
+    expect(getWorkflowExecution("workflow_1")).toMatchObject({
+      runtimeScope: SCOPE,
+      startedAt: 1_000,
+    });
+    finishWorkflowExecution("workflow_1", { status: "completed" });
+    expect(getWorkflowExecution("workflow_1")).toMatchObject({
+      runtimeScope: SCOPE,
+      status: "completed",
+    });
+  });
+
+  test("a scoped read sees only that owner's runs", () => {
+    registerScoped("workflow_1", SCOPE);
+    registerScoped(
+      "workflow_2",
+      { agentId: "agent-a", conversationId: "conv-b" },
+      2_000,
+    );
+    registerScoped(
+      "workflow_3",
+      { agentId: "agent-b", conversationId: "conv-a" },
+      3_000,
+    );
+    // No owner: belongs to no scope, so no scoped read may return it.
+    registerScoped("workflow_4", undefined, 4_000);
+
+    expect(listWorkflowExecutions(SCOPE).map((run) => run.taskId)).toEqual([
+      "workflow_1",
+    ]);
+    expect(getWorkflowExecution("workflow_2", SCOPE)).toBeNull();
+    expect(getWorkflowExecution("workflow_3", SCOPE)).toBeNull();
+    expect(getWorkflowExecution("workflow_4", SCOPE)).toBeNull();
+    // The unscoped read stays available for the in-process surfaces (status
+    // rows, `/workflows`) that must keep seeing every run.
+    expect(listWorkflowExecutions().map((run) => run.taskId)).toEqual([
+      "workflow_1",
+      "workflow_2",
+      "workflow_3",
+      "workflow_4",
+    ]);
+    expect(getWorkflowExecution("workflow_4")?.runtimeScope).toBeUndefined();
+  });
+});

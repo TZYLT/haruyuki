@@ -6,11 +6,24 @@
  * under the input, and the completion summary read from it; the TUI
  * subscribes to change notifications so nothing polls. Entries for finished
  * runs are retained for a short while so the final numbers stay visible.
+ *
+ * A run also carries the runtime scope that started it (agent and
+ * conversation). The producer injects it, and the app-server read filters on
+ * it, so a client can only see the runs its own conversation started. The
+ * scope is optional because not every caller has one — a headless or
+ * server-side producer may run without a conversation — and an unscoped run
+ * is never returned to a scoped read.
  */
 
 import type { WorkflowMeta, WorkflowProgressEvent } from "./types.ts";
 
 export type WorkflowExecutionStatus = "running" | "completed" | "failed";
+
+/** Who a run belongs to: the agent and the conversation that started it. */
+export interface WorkflowExecutionScope {
+  agentId: string;
+  conversationId: string;
+}
 
 export interface WorkflowAgentRecord {
   callIndex: number;
@@ -29,6 +42,8 @@ interface WorkflowExecutionRecord {
   meta: WorkflowMeta;
   status: WorkflowExecutionStatus;
   startedAt: number;
+  /** Owner injected by the producer; absent when it had no scope to give. */
+  runtimeScope?: WorkflowExecutionScope;
   finishedAt?: number;
   error?: string;
   phases: string[];
@@ -45,7 +60,11 @@ export interface WorkflowExecutionSnapshot {
   description: string;
   status: WorkflowExecutionStatus;
   error?: string;
+  /** Epoch ms the run was registered. */
+  startedAt: number;
   finishedAt?: number;
+  /** Owner captured at launch; absent when the producer had none. */
+  runtimeScope?: WorkflowExecutionScope;
   /** Wall-clock so far (running) or total (finished). */
   durationMs: number;
   agentsTotal: number;
@@ -61,7 +80,12 @@ const runs = new Map<string, WorkflowExecutionRecord>();
 const cleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const listeners = new Set<() => void>();
 
-const FINISHED_RUN_RETENTION_MS = 5 * 60 * 1000;
+/**
+ * How long a finished run stays readable. Exported because a client needs to
+ * say why a run it saw a minute ago is gone: past this window the honest
+ * answer is "not retained", not "not found".
+ */
+export const WORKFLOW_FINISHED_RUN_RETENTION_MS = 5 * 60 * 1000;
 const MAX_LOG_LINES = 50;
 
 let version = 0;
@@ -110,6 +134,7 @@ export function registerWorkflowExecution(params: {
   outputFile: string;
   meta: WorkflowMeta;
   startedAt?: number;
+  runtimeScope?: WorkflowExecutionScope;
 }): void {
   const existingTimer = cleanupTimers.get(params.taskId);
   if (existingTimer) {
@@ -123,6 +148,7 @@ export function registerWorkflowExecution(params: {
     meta: params.meta,
     status: "running",
     startedAt: params.startedAt ?? Date.now(),
+    ...(params.runtimeScope ? { runtimeScope: params.runtimeScope } : {}),
     phases: (params.meta.phases ?? []).map((p) => p.title),
     agents: new Map(),
     decisionTokens: 0,
@@ -192,7 +218,7 @@ export function finishWorkflowExecution(
       runs.delete(taskId);
       notify();
     }
-  }, FINISHED_RUN_RETENTION_MS);
+  }, WORKFLOW_FINISHED_RUN_RETENTION_MS);
   if (typeof timer === "object" && "unref" in timer) timer.unref();
   cleanupTimers.set(taskId, timer);
   notify();
@@ -223,7 +249,9 @@ function snapshot(
     description: record.meta.description,
     status: record.status,
     error: record.error,
+    startedAt: record.startedAt,
     finishedAt: record.finishedAt,
+    ...(record.runtimeScope ? { runtimeScope: record.runtimeScope } : {}),
     durationMs: Math.max(0, (record.finishedAt ?? now) - record.startedAt),
     agentsTotal: agents.length,
     agentsDone: agents.filter((a) => a.status === "done").length,
@@ -240,17 +268,48 @@ function snapshot(
   };
 }
 
-export function getWorkflowExecution(
-  taskId: string,
-): WorkflowExecutionSnapshot | null {
-  const record = runs.get(taskId);
-  return record ? snapshot(record, Date.now()) : null;
+/**
+ * Whether a record belongs to a scope. An unscoped record (a producer with no
+ * conversation) belongs to no scope, so a scoped read never returns it.
+ */
+function belongsToScope(
+  record: WorkflowExecutionRecord,
+  scope: WorkflowExecutionScope,
+): boolean {
+  return (
+    record.runtimeScope?.agentId === scope.agentId &&
+    record.runtimeScope.conversationId === scope.conversationId
+  );
 }
 
-/** All retained runs, oldest first. */
-export function listWorkflowExecutions(): WorkflowExecutionSnapshot[] {
+/**
+ * One run by id, or `null`.
+ *
+ * A `scope` narrows the read to that owner: the caller asked for a run of its
+ * own conversation, so a run started elsewhere is reported as absent rather
+ * than handed back.
+ */
+export function getWorkflowExecution(
+  taskId: string,
+  scope?: WorkflowExecutionScope,
+): WorkflowExecutionSnapshot | null {
+  const record = runs.get(taskId);
+  if (!record) return null;
+  if (scope && !belongsToScope(record, scope)) return null;
+  return snapshot(record, Date.now());
+}
+
+/**
+ * All retained runs, oldest first; `scope` limits the result to one owner's
+ * runs. Retention is the same either way — a finished run leaves this list
+ * after {@link WORKFLOW_FINISHED_RUN_RETENTION_MS}.
+ */
+export function listWorkflowExecutions(
+  scope?: WorkflowExecutionScope,
+): WorkflowExecutionSnapshot[] {
   const now = Date.now();
   return [...runs.values()]
+    .filter((record) => (scope ? belongsToScope(record, scope) : true))
     .sort((a, b) => a.startedAt - b.startedAt)
     .map((record) => snapshot(record, now));
 }

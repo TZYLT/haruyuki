@@ -151,6 +151,10 @@ import type {
   UsageAggregateCommand,
   UsageAggregateResponseMessage,
 } from "./usage-protocol";
+import type {
+  WorkflowExecutionsListCommand,
+  WorkflowExecutionsListResponseMessage,
+} from "./workflow-protocol";
 
 export type * from "./subagent-protocol";
 
@@ -185,6 +189,7 @@ export type * from "./task-control-protocol";
 export type * from "./toolset-protocol";
 export type * from "./topic-protocol";
 export type * from "./usage-protocol";
+export type * from "./workflow-protocol";
 
 export type ExperimentId =
   | "artifacts"
@@ -2616,6 +2621,7 @@ export type WsProtocolCommand =
   | EmbeddingProtocol.EmbeddingDeviceCommand
   | EmbeddingProtocol.EmbeddingDeviceTestCommand
   | UsageAggregateCommand
+  | WorkflowExecutionsListCommand
   | ContextPendingCommand
   | TopicIndexCommand
   | TopicListCommand
@@ -2750,6 +2756,7 @@ export type WsProtocolMessage =
   | CompactionCommitResponseMessage
   | CompactionCancelResponseMessage
   | UsageAggregateResponseMessage
+  | WorkflowExecutionsListResponseMessage
   | EmbeddingProtocol.EmbeddingStatusResponseMessage
   | EmbeddingProtocol.EmbeddingConnectResponseMessage
   | EmbeddingProtocol.EmbeddingEnableResponseMessage

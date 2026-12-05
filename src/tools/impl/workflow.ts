@@ -533,6 +533,10 @@ export async function workflow(args: WorkflowArgs): Promise<WorkflowResult> {
     outputFile,
     meta,
     startedAt: processState.startTime?.getTime(),
+    // The same scope the completion notification and the status rows use. Kept
+    // on the registry record so a client can read back only its own
+    // conversation's runs, including after they finish.
+    ...(scope ? { runtimeScope: scope } : {}),
   });
   notifyBackgroundProcessStateChanged(scope);
 

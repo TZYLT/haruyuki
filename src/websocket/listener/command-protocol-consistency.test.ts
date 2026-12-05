@@ -184,6 +184,7 @@ const COVERED = {
   embedding_device: true,
   embedding_device_test: true,
   usage_aggregate: true,
+  workflow_executions_list: true,
   context_pending: true,
   topic_index: true,
   topic_list: true,

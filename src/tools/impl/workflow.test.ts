@@ -335,6 +335,29 @@ describe("Workflow tool (background launch)", () => {
     });
   });
 
+  test("records the parent scope on the run so a client can read it back", async () => {
+    installSpawner(gatedSpawner());
+    const scope = { agentId: "agent-parent", conversationId: "conv-parent" };
+    const result = await workflow({ script: SCRIPT, parentScope: scope });
+    const taskId = taskIdOf(result.toolReturn);
+    // Registered at launch, so the owner is there before the first progress
+    // event and stays after the run finishes.
+    expect(getWorkflowExecution(taskId)?.runtimeScope).toEqual(scope);
+    releaseAgents?.();
+    await waitFor(() => cleanupCalls === 1);
+    expect(getWorkflowExecution(taskId, scope)).toMatchObject({
+      status: "completed",
+      runtimeScope: scope,
+    });
+    // A different conversation cannot read this run even by task id.
+    expect(
+      getWorkflowExecution(taskId, {
+        agentId: "agent-parent",
+        conversationId: "conv-other",
+      }),
+    ).toBeNull();
+  });
+
   test("rejects an invalid script or concurrency before launching anything", async () => {
     let factories = 0;
     __setWorkflowSpawnerFactoryForTests(async () => {

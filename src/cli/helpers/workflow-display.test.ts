@@ -14,6 +14,7 @@ const SNAPSHOT: WorkflowExecutionSnapshot = {
   name: "review",
   description: "Review changed files",
   status: "running",
+  startedAt: 1_000,
   durationMs: 9_000,
   agentsTotal: 3,
   agentsDone: 1,

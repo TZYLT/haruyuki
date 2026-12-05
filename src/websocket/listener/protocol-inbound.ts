@@ -187,6 +187,7 @@ import {
   isTopicMarkCommand,
 } from "./topic-protocol-inbound";
 import { isUsageAggregateCommand } from "./usage-protocol-inbound";
+import { isWorkflowExecutionsListCommand } from "./workflow-protocol-inbound";
 
 export { isConnectProviderCommand } from "./connect-provider-protocol-inbound";
 
@@ -2187,6 +2188,7 @@ export function parseServerMessage(
       isCompactionCommitCommand(parsed) ||
       isCompactionCancelCommand(parsed) ||
       isUsageAggregateCommand(parsed) ||
+      isWorkflowExecutionsListCommand(parsed) ||
       isContextPendingCommand(parsed) ||
       isTopicIndexCommand(parsed) ||
       isTopicListCommand(parsed) ||

@@ -46,6 +46,7 @@ import { handleSettingsProtocolCommand } from "./commands/settings";
 import { handleSkillAgentProtocolCommand } from "./commands/skills-agents";
 import { handleTopicsProtocolCommand } from "./commands/topics";
 import { handleUsageProtocolCommand } from "./commands/usage";
+import { handleWorkflowProtocolCommand } from "./commands/workflow";
 import { subscribeListenerConnection } from "./connection";
 import { getBootWorkingDirectory } from "./cwd";
 import {
@@ -742,6 +743,16 @@ export function createListenerMessageHandler(
 
       if (
         handleUsageProtocolCommand(parsed, {
+          socket,
+          safeSocketSend,
+          runDetachedListenerTask,
+        })
+      ) {
+        return;
+      }
+
+      if (
+        handleWorkflowProtocolCommand(parsed, {
           socket,
           safeSocketSend,
           runDetachedListenerTask,

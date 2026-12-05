@@ -119,6 +119,8 @@ import type {
   TopicMarkResponseMessage,
   UsageAggregateCommand,
   UsageAggregateResponseMessage,
+  WorkflowExecutionsListCommand,
+  WorkflowExecutionsListResponseMessage,
   WsProtocolMessage,
 } from "./types/app-server-protocol";
 
@@ -217,6 +219,8 @@ const FAMILY_COMMAND_TYPES: ReadonlySet<string> = new Set([
   "recall_settings_get",
   "recall_settings_set",
   "agent_personality_apply",
+  // read-only workflow run listing
+  "workflow_executions_list",
 ]);
 
 export function isAppServerFamilyCommandType(commandType: string): boolean {
@@ -890,6 +894,26 @@ export abstract class AppServerClientFamilies {
     return this.requestFamilyCommand<MemoryRemotePushResponseMessage>(
       { type: "memory_remote_push", ...command },
       "memory_remote_push_response",
+      options,
+    );
+  }
+
+  // ── Workflow run listing (read-only) ───────────────────────────────
+
+  /**
+   * List the retained workflow runs of one conversation.
+   *
+   * Read-only on purpose: the registry keeps a finished run for a few minutes
+   * and this wrapper only reads it. `retention_ms` on the reply says how long,
+   * so a page can explain an empty list instead of implying "never ran".
+   */
+  workflowExecutionsList(
+    command: AppServerFamilyCommandBody<WorkflowExecutionsListCommand>,
+    options: AppServerFamilyCommandOptions<WorkflowExecutionsListResponseMessage> = {},
+  ): Promise<WorkflowExecutionsListResponseMessage> {
+    return this.requestFamilyCommand<WorkflowExecutionsListResponseMessage>(
+      { type: "workflow_executions_list", ...command },
+      "workflow_executions_list_response",
       options,
     );
   }
