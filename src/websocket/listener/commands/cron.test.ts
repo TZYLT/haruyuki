@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import type WebSocket from "ws";
 import { addTask, getTask } from "@/cron";
+import { getCronRunLogPath, readCronRunLogEntries } from "@/cron/run-log";
+import { setSchedulerTaskRunner } from "@/cron/scheduler";
 import { handleCronCommand } from "@/websocket/listener/commands/cron";
 import type { SafeSocketSend } from "@/websocket/listener/commands/types";
 
@@ -199,5 +201,84 @@ describe("cron pause and resume commands", () => {
         }),
       }),
     );
+  });
+});
+
+describe("cron trigger receipt", () => {
+  test("names the recorded run id and the task state after the run", async () => {
+    const task = addRecurringTask();
+    const launched: string[] = [];
+    setSchedulerTaskRunner({
+      host: "long-lived",
+      async run(input) {
+        launched.push(input.runId);
+        return { outcome: "success" };
+      },
+      cancel() {},
+    });
+    try {
+      messages = [];
+      await handleCronCommand(
+        { type: "cron_trigger", request_id: "trigger-1", task_id: task.id },
+        socket,
+        safeSocketSend,
+      );
+    } finally {
+      setSchedulerTaskRunner(null);
+    }
+
+    const response = messages[0] as {
+      type: string;
+      success: boolean;
+      found: boolean;
+      run_id?: string;
+      task?: { id: string; fire_count: number; last_run_at: string | null };
+    };
+    expect(launched).toHaveLength(1);
+    expect(response).toMatchObject({
+      type: "cron_trigger_response",
+      request_id: "trigger-1",
+      success: true,
+      found: true,
+      run_id: launched[0],
+      task: { id: task.id, fire_count: 1 },
+    });
+    expect(response.task?.last_run_at).toBeTruthy();
+
+    // The id is the run record's own id: the history a client follows through
+    // `cron_runs` carries exactly this run.
+    const entries = readCronRunLogEntries(getCronRunLogPath(task.id), {
+      jobId: task.id,
+    });
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.runId).toBe(response.run_id);
+  });
+
+  test("no scheduler runner leaves the run unknown instead of inventing an id", async () => {
+    const task = addRecurringTask();
+    messages = [];
+    await handleCronCommand(
+      { type: "cron_trigger", request_id: "trigger-2", task_id: task.id },
+      socket,
+      safeSocketSend,
+    );
+
+    const response = messages[0] as {
+      type: string;
+      success: boolean;
+      found: boolean;
+      run_id?: string;
+      task?: { id: string; fire_count: number };
+      error?: string;
+    };
+    expect(response).toMatchObject({
+      type: "cron_trigger_response",
+      request_id: "trigger-2",
+      success: false,
+      found: true,
+      task: { id: task.id, fire_count: 0 },
+      error: expect.stringContaining("not running"),
+    });
+    expect(response.run_id).toBeUndefined();
   });
 });

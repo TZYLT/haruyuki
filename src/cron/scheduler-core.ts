@@ -269,7 +269,13 @@ export async function runScheduledTaskNow(input: {
   taskId: string;
   runner: TaskRunnerPort;
   now?: Date;
-}): Promise<{ started: boolean; outcome?: RunOutcome; error?: string }> {
+}): Promise<{
+  started: boolean;
+  outcome?: RunOutcome;
+  error?: string;
+  /** The recorded run's id, when this attempt wrote a run record. */
+  runId?: string;
+}> {
   const task = getScheduleTask(input.taskId);
   if (!task) return { started: false, error: "Schedule not found" };
   if (task.status !== "active" && task.status !== "paused") {
@@ -292,6 +298,7 @@ export async function runScheduledTaskNow(input: {
       started: true,
       outcome: result.outcome,
       ...(result.error ? { error: result.error } : {}),
+      ...(result.runId === undefined ? {} : { runId: result.runId }),
     };
   }
   if (result.leaseHeld) {
@@ -300,5 +307,6 @@ export async function runScheduledTaskNow(input: {
   return {
     started: false,
     error: result.error ?? "Failed to run schedule",
+    ...(result.runId === undefined ? {} : { runId: result.runId }),
   };
 }

@@ -497,6 +497,10 @@ describe("runScheduledTaskNow", () => {
     expect(result.started).toBe(true);
     expect(result.outcome).toBe("success");
     expect(calls).toHaveLength(1);
+    // The manual run's id is the id its run-log line carries, so a caller can
+    // follow this exact run through the history.
+    expect(result.runId).toMatch(/^run-[0-9a-f]{12}$/);
+    expect(runLog(task.id)[0]?.runId).toBe(result.runId);
     const fresh = getTask(task.id);
     expect(fresh?.last_consumed_occurrence).toBeNull();
     expect(fresh?.status).toBe("paused");

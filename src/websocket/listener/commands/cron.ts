@@ -315,6 +315,11 @@ export async function handleCronCommand(
   if (parsed.type === "cron_trigger") {
     try {
       const result = await runCronTaskNow(parsed.task_id);
+      // The run is awaited, so the task read after it is the terminal state;
+      // attach the same derived next-run projection `cron_get` carries.
+      const task = result.task
+        ? withNextRunAtForTask(result.task, new Date())
+        : null;
       safeSocketSend(
         socket,
         {
@@ -322,7 +327,11 @@ export async function handleCronCommand(
           request_id: parsed.request_id,
           success: result.success,
           found: result.found,
-          ...(result.task ? { task: result.task } : {}),
+          // The recorded run id is what lets a client follow this exact run
+          // through `cron_runs.run_id`; absent means the engine could not
+          // attribute one (not found, no scheduler, lease held).
+          ...(result.runId === undefined ? {} : { run_id: result.runId }),
+          ...(task ? { task } : {}),
           ...(result.error ? { error: result.error } : {}),
         },
         "listener_cron_send_failed",

@@ -121,6 +121,12 @@ interface RunResult {
   error?: string;
   leaseHeld?: boolean;
   leaseMissing?: boolean;
+  /**
+   * This attempt's run id, present whenever a run record was written for it
+   * (the pre-start failure record included) and absent when nothing was
+   * recorded (task vanished, occurrence already consumed, lease held).
+   */
+  runId?: string;
 }
 
 function newRunId(): string {
@@ -342,7 +348,7 @@ export async function executeRun(request: RunRequest): Promise<RunResult> {
       dispatched: false,
       startedAt: Date.now(),
     });
-    return { started: false, outcome: "failed", error: preStart };
+    return { started: false, outcome: "failed", error: preStart, runId };
   }
 
   const claim = claimTaskLease({
@@ -487,6 +493,6 @@ export async function executeRun(request: RunRequest): Promise<RunResult> {
   }
 
   return raw
-    ? { started: true, outcome: raw.outcome, error: raw.error }
+    ? { started: true, outcome: raw.outcome, error: raw.error, runId }
     : { started: false };
 }

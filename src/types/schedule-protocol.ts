@@ -249,6 +249,19 @@ export interface CronTriggerResponseMessage {
   request_id: string;
   success: boolean;
   found: boolean;
+  /**
+   * The run this trigger produced: the id recorded in the task's run log and
+   * accepted by `cron_runs.run_id`, so a client can follow the exact run this
+   * request started. Present whenever the engine wrote a run record — a
+   * pre-start failure included, which is why `success: false` may still carry
+   * one. Absent means the engine could not attribute a run: the task was not
+   * found, the scheduler is not running, or the task lease is held. Treat an
+   * absent `run_id` as unknown rather than inventing one.
+   *
+   * The run is awaited by this command, so by the time the response arrives the
+   * record is terminal; `task` is read after the run and carries its state.
+   */
+  run_id?: string;
   task?: CronTask;
   error?: string;
 }

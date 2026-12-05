@@ -416,6 +416,12 @@ export async function runCronTaskNow(taskId: string): Promise<{
   success: boolean;
   found: boolean;
   task?: CronTask;
+  /**
+   * The run this call produced, as recorded in the task's run log. Present when
+   * a run record was written (a pre-start failure included); absent when there
+   * is nothing to follow (not found, scheduler not running, lease held).
+   */
+  runId?: string;
   error?: string;
 }> {
   const task = getTask(taskId);
@@ -435,6 +441,7 @@ export async function runCronTaskNow(taskId: string): Promise<{
     success: result.started,
     found: true,
     task: getTask(taskId) ?? task,
+    ...(result.runId === undefined ? {} : { runId: result.runId }),
     ...(result.error ? { error: result.error } : {}),
   };
 }
