@@ -8,11 +8,12 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import {
-  type AppServerClient,
-  type AppServerSocketLike,
-  type AppServerSocketOptions,
-  createAppServerClient,
-} from "./app-server-client";
+  createFakeClient,
+  expectFamilyCorrelation,
+  FAMILY_RUNTIME,
+  FakeSocket,
+  sentCommand,
+} from "@/test-utils/app-server-client-harness";
 import {
   APP_SERVER_UNKNOWN_FAMILY_CODE,
   APP_SERVER_UNKNOWN_FAMILY_TEXT,
@@ -22,103 +23,7 @@ import {
 import type { AppServerCommandBody } from "./app-server-client-shared";
 import type { EmbeddingConnectPatch } from "./types/app-server-protocol";
 
-type Listener = (event: unknown) => void;
-
-class FakeSocket implements AppServerSocketLike {
-  static instances: FakeSocket[] = [];
-
-  readyState = 0;
-  readonly sent: string[] = [];
-  private readonly listeners = new Map<string, Set<Listener>>();
-
-  constructor(
-    readonly url: string,
-    readonly options?: AppServerSocketOptions,
-  ) {
-    FakeSocket.instances.push(this);
-  }
-
-  send(data: string): void {
-    this.sent.push(data);
-  }
-
-  close(): void {
-    this.readyState = 3;
-    this.emit("close", {});
-  }
-
-  addEventListener(type: string, listener: Listener): void {
-    const listeners = this.listeners.get(type) ?? new Set<Listener>();
-    listeners.add(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type: string, listener: Listener): void {
-    this.listeners.get(type)?.delete(listener);
-  }
-
-  receive(message: unknown): void {
-    this.emit("message", { data: JSON.stringify(message) });
-  }
-
-  private emit(type: string, event: unknown): void {
-    for (const listener of this.listeners.get(type) ?? []) {
-      listener(event);
-    }
-  }
-}
-
-function createFakeClient() {
-  const client = createAppServerClient({
-    url: "http://127.0.0.1:4500",
-    WebSocket: FakeSocket,
-    requestTimeoutMs: 50,
-  });
-  // The table-driven cases build one client per iteration, so take the socket
-  // the constructor just registered rather than the first one in the file.
-  const socket = FakeSocket.instances[FakeSocket.instances.length - 1];
-  if (!socket) throw new Error("expected one socket");
-  return { client, socket };
-}
-
-function sentCommand(socket: FakeSocket, index = 0): Record<string, unknown> {
-  return JSON.parse(socket.sent[index] ?? "{}") as Record<string, unknown>;
-}
-
-const runtime = { agent_id: "agent-1", conversation_id: "conv-1" };
-
-type FamilyCase = {
-  name: string;
-  expectedType: string;
-  responseType: string;
-  /** Payload fields the wrapper must forward verbatim onto the wire. */
-  body?: Record<string, unknown>;
-  invoke: (client: AppServerClient) => Promise<unknown>;
-};
-
-async function expectFamilyCorrelation(cases: FamilyCase[]): Promise<void> {
-  for (const testCase of cases) {
-    const { client, socket } = createFakeClient();
-    const pending = testCase.invoke(client);
-    const sent = sentCommand(socket);
-    expect(sent.type, testCase.name).toBe(testCase.expectedType);
-    expect(typeof sent.request_id, testCase.name).toBe("string");
-    // The discriminant alone does not prove the wrapper carried the payload:
-    // a helper that forgot the spread would still send a valid-looking frame.
-    if (testCase.body) {
-      expect(sent, testCase.name).toMatchObject(testCase.body);
-    }
-
-    const response = {
-      type: testCase.responseType,
-      request_id: sent.request_id,
-      success: true,
-    };
-    socket.receive(response);
-    expect(await pending, testCase.name).toEqual(response);
-    client.close();
-  }
-}
+const runtime = FAMILY_RUNTIME;
 
 afterEach(() => {
   FakeSocket.instances = [];
@@ -731,6 +636,34 @@ describe("passive-recall maintenance family helpers", () => {
   });
 });
 
+describe("local MemFS maintenance family helpers", () => {
+  test("every memfs wrapper sends its discriminant and correlates its response", async () => {
+    await expectFamilyCorrelation([
+      {
+        name: "disableMemfs",
+        expectedType: "disable_memfs",
+        responseType: "disable_memfs_response",
+        body: { agent_id: "agent-1" },
+        invoke: (client) => client.disableMemfs({ agent_id: "agent-1" }),
+      },
+      {
+        name: "syncMemfs",
+        expectedType: "sync_memfs",
+        responseType: "sync_memfs_response",
+        body: { agent_id: "agent-1" },
+        invoke: (client) => client.syncMemfs({ agent_id: "agent-1" }),
+      },
+      {
+        name: "resetMemfs",
+        expectedType: "reset_memfs",
+        responseType: "reset_memfs_response",
+        body: { agent_id: "agent-1" },
+        invoke: (client) => client.resetMemfs({ agent_id: "agent-1" }),
+      },
+    ]);
+  });
+});
+
 describe("embedding family helpers", () => {
   test("every embedding wrapper sends its discriminant and correlates its response", async () => {
     await expectFamilyCorrelation([
@@ -928,6 +861,9 @@ const FAMILY_COMMAND_DISCRIMINANTS = [
   "usage_aggregate",
   "recall_build",
   "recall_now",
+  "disable_memfs",
+  "sync_memfs",
+  "reset_memfs",
   "embedding_status",
   "embedding_connect",
   "embedding_enable",

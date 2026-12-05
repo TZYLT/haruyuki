@@ -96,6 +96,7 @@ import type {
   RetryMessage,
   StatusMessage,
 } from "./loop-status-protocol";
+import type * as MemfsProtocol from "./memfs-protocol";
 import type {
   MessageSearchCommand,
   MessageSearchResponseMessage,
@@ -165,6 +166,7 @@ export type * from "./embedding-protocol";
 export type * from "./external-tool-protocol";
 export type * from "./file-write-protocol";
 export type * from "./loop-status-protocol";
+export type * from "./memfs-protocol";
 export type * from "./message-search-protocol";
 export type * from "./permission-rules-protocol";
 export type * from "./personality-protocol";
@@ -2515,6 +2517,9 @@ export type WsProtocolCommand =
   | WriteMemoryFileCommand
   | DeleteMemoryFileCommand
   | EnableMemfsCommand
+  | MemfsProtocol.DisableMemfsCommand
+  | MemfsProtocol.SyncMemfsCommand
+  | MemfsProtocol.ResetMemfsCommand
   | ListModelsCommand
   | ListConnectProvidersCommand
   | ConnectProviderCommand
@@ -2647,6 +2652,9 @@ export type WsProtocolMessage =
   | WriteMemoryFileResponseMessage
   | DeleteMemoryFileResponseMessage
   | EnableMemfsResponseMessage
+  | MemfsProtocol.DisableMemfsResponseMessage
+  | MemfsProtocol.SyncMemfsResponseMessage
+  | MemfsProtocol.ResetMemfsResponseMessage
   | MemoryUpdatedMessage
   | ListModelsResponseMessage
   | ListConnectProvidersResponseMessage

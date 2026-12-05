@@ -31,6 +31,7 @@ import { handleCronProtocolCommand } from "./commands/cron";
 import { handleDreamProtocolCommand } from "./commands/dream";
 import { handleEmbeddingProtocolCommand } from "./commands/embedding";
 import { handleGitBranchCommand } from "./commands/git-branches";
+import { handleMemfsProtocolCommand } from "./commands/memfs";
 import { handleMemfsSyncedMemoryProtocolCommand } from "./commands/memory-command-sync";
 import { handleMessageSearchCommand } from "./commands/message-search";
 import { handleModelToolsetCommand } from "./commands/model-toolset";
@@ -629,6 +630,16 @@ export function createListenerMessageHandler(
         handleMemfsSyncedMemoryProtocolCommand(parsed, {
           socket,
           runtime,
+          safeSocketSend,
+          runDetachedListenerTask,
+        })
+      ) {
+        return;
+      }
+
+      if (
+        handleMemfsProtocolCommand(parsed, {
+          socket,
           safeSocketSend,
           runDetachedListenerTask,
         })

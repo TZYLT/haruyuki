@@ -158,6 +158,11 @@ import {
   getInputToolSelectionError,
   isClientToolsetConfig,
 } from "./input-tool-selection";
+import {
+  isDisableMemfsCommand,
+  isResetMemfsCommand,
+  isSyncMemfsCommand,
+} from "./memfs-protocol-inbound";
 import { isMessageSearchCommand } from "./message-search-protocol-inbound";
 import { isAgentPersonalityApplyCommand } from "./personality-protocol-inbound";
 import { isResumeQueueCommand } from "./queue-pause-protocol-inbound";
@@ -2072,6 +2077,9 @@ export function parseServerMessage(
       isWriteMemoryFileCommand(parsed) ||
       isDeleteMemoryFileCommand(parsed) ||
       isEnableMemfsCommand(parsed) ||
+      isDisableMemfsCommand(parsed) ||
+      isSyncMemfsCommand(parsed) ||
+      isResetMemfsCommand(parsed) ||
       isListModelsCommand(parsed) ||
       isListConnectProvidersCommand(parsed) ||
       isConnectProviderCommand(parsed) ||

@@ -43,6 +43,8 @@ import type {
   CronTriggerResponseMessage,
   CronUpdateCommand,
   CronUpdateResponseMessage,
+  DisableMemfsCommand,
+  DisableMemfsResponseMessage,
   DreamNoteAppendCommand,
   DreamNoteAppendResponseMessage,
   DreamNoteRemoveCommand,
@@ -93,8 +95,12 @@ import type {
   RecallSettingsGetResponseMessage,
   RecallSettingsSetCommand,
   RecallSettingsSetResponseMessage,
+  ResetMemfsCommand,
+  ResetMemfsResponseMessage,
   SetDreamSettingsCommand,
   SetDreamSettingsResponseMessage,
+  SyncMemfsCommand,
+  SyncMemfsResponseMessage,
   TopicListCommand,
   TopicListResponseMessage,
   TopicMarkCommand,
@@ -164,6 +170,10 @@ const FAMILY_COMMAND_TYPES: ReadonlySet<string> = new Set([
   // recall maintenance
   "recall_build",
   "recall_now",
+  // memfs maintenance
+  "disable_memfs",
+  "sync_memfs",
+  "reset_memfs",
   // embedding
   "embedding_status",
   "embedding_connect",
@@ -745,6 +755,44 @@ export abstract class AppServerClientFamilies {
     return this.requestFamilyCommand<RecallNowResponseMessage>(
       { type: "recall_now", ...command },
       "recall_now_response",
+      options,
+    );
+  }
+
+  // ── Local MemFS maintenance ────────────────────────────────────────
+
+  /** Turn the per-agent MemFS setting off, keeping files and git history. */
+  disableMemfs(
+    command: AppServerFamilyCommandBody<DisableMemfsCommand>,
+    options: AppServerFamilyCommandOptions<DisableMemfsResponseMessage> = {},
+  ): Promise<DisableMemfsResponseMessage> {
+    return this.requestFamilyCommand<DisableMemfsResponseMessage>(
+      { type: "disable_memfs", ...command },
+      "disable_memfs_response",
+      options,
+    );
+  }
+
+  /** Validate the local memory repository, creating it when it is missing. */
+  syncMemfs(
+    command: AppServerFamilyCommandBody<SyncMemfsCommand>,
+    options: AppServerFamilyCommandOptions<SyncMemfsResponseMessage> = {},
+  ): Promise<SyncMemfsResponseMessage> {
+    return this.requestFamilyCommand<SyncMemfsResponseMessage>(
+      { type: "sync_memfs", ...command },
+      "sync_memfs_response",
+      options,
+    );
+  }
+
+  /** Back up the memory tree, then replace it with a fresh repository. */
+  resetMemfs(
+    command: AppServerFamilyCommandBody<ResetMemfsCommand>,
+    options: AppServerFamilyCommandOptions<ResetMemfsResponseMessage> = {},
+  ): Promise<ResetMemfsResponseMessage> {
+    return this.requestFamilyCommand<ResetMemfsResponseMessage>(
+      { type: "reset_memfs", ...command },
+      "reset_memfs_response",
       options,
     );
   }
