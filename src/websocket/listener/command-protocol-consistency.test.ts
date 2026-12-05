@@ -165,6 +165,7 @@ const COVERED = {
   dream_note_append: true,
   dream_notes_list: true,
   dream_note_remove: true,
+  dream_notes_clear: true,
   compaction_prepare: true,
   compaction_commit: true,
   compaction_cancel: true,

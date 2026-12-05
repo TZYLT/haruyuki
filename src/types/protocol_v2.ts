@@ -68,6 +68,8 @@ import type {
   DreamNoteAppendResponseMessage,
   DreamNoteRemoveCommand,
   DreamNoteRemoveResponseMessage,
+  DreamNotesClearCommand,
+  DreamNotesClearResponseMessage,
   DreamNotesListCommand,
   DreamNotesListResponseMessage,
   DreamRunCommand,
@@ -2595,6 +2597,7 @@ export type WsProtocolCommand =
   | DreamNoteAppendCommand
   | DreamNotesListCommand
   | DreamNoteRemoveCommand
+  | DreamNotesClearCommand
   | CompactionPrepareCommand
   | CompactionCommitCommand
   | CompactionCancelCommand
@@ -2742,6 +2745,7 @@ export type WsProtocolMessage =
   | DreamNoteAppendResponseMessage
   | DreamNotesListResponseMessage
   | DreamNoteRemoveResponseMessage
+  | DreamNotesClearResponseMessage
   | CompactionPrepareResponseMessage
   | CompactionCommitResponseMessage
   | CompactionCancelResponseMessage

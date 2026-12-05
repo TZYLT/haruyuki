@@ -295,22 +295,40 @@ export async function removeNote(
 }
 
 /**
- * Drop the whole queue and report how many notes were removed.
+ * Drop the whole queue and report how many notes were removed; throws when the
+ * rewrite fails.
  *
- * Corrupt lines are removed too (the file is rewritten from the parsed notes);
- * a missing file is a no-op rather than creating an empty one.
+ * One rewrite through the store's temp+rename rules, so a reader sees the old
+ * queue or the empty one and never a truncated file, and a caller that answers a
+ * request can report the real error instead of a false zero. Corrupt lines are
+ * removed too (the file is rewritten from the parsed notes); a missing file is a
+ * no-op rather than creating an empty one.
  */
-export async function clearNotes(agentId: string): Promise<number> {
+export async function clearNotesOrThrow(agentId: string): Promise<number> {
   const path = getDreamNotesPath(agentId);
   const { notes, existed } = await readNotes(path);
   if (!existed) return 0;
+  await rewriteNoteLines(path, []);
+  return notes.length;
+}
+
+/**
+ * Drop the whole queue and report how many notes were removed.
+ *
+ * Best-effort wrapper for the TUI: a failed rewrite is logged and reads as an
+ * empty queue, exactly as before. Callers that must distinguish "nothing to
+ * clear" from "the clear failed" use {@link clearNotesOrThrow}.
+ */
+export async function clearNotes(agentId: string): Promise<number> {
   try {
-    await rewriteNoteLines(path, []);
+    return await clearNotesOrThrow(agentId);
   } catch (error) {
-    debugWarn("dream-notes", `could not clear ${path}: ${String(error)}`);
+    debugWarn(
+      "dream-notes",
+      `could not clear ${getDreamNotesPath(agentId)}: ${String(error)}`,
+    );
     return 0;
   }
-  return notes.length;
 }
 
 /**

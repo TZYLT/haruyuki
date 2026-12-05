@@ -265,3 +265,30 @@ export interface DreamNoteRemoveResponseMessage {
   deleted: boolean;
   error?: string;
 }
+
+/**
+ * `dream_notes_clear`: empty this agent's queue in one operation.
+ *
+ * The queue owner already exposes the atomic clear the TUI's
+ * `/dream notes clear` uses (one rewrite under the store's temp+rename rules),
+ * so this is a single command rather than a loop of `dream_note_remove` calls:
+ * a partial clear cannot be observed, and a concurrent writer cannot leave the
+ * file half-rewritten. Same runtime scope as the rest of the note family.
+ */
+export interface DreamNotesClearCommand {
+  type: "dream_notes_clear";
+  request_id: string;
+  runtime: AgentRuntimeScope;
+}
+export interface DreamNotesClearResponseMessage {
+  type: "dream_notes_clear_response";
+  request_id: string;
+  success: boolean;
+  /**
+   * Notes removed by this clear; `0` with `success: true` means the queue was
+   * already empty. A failed rewrite is `success: false` with the engine's error
+   * instead — never a silent zero.
+   */
+  cleared: number;
+  error?: string;
+}

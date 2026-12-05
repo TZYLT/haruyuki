@@ -3,6 +3,7 @@ import {
   DREAM_MAX_BUDGET_TOKENS,
   type DreamNoteAppendCommand,
   type DreamNoteRemoveCommand,
+  type DreamNotesClearCommand,
   type DreamNotesListCommand,
   type DreamRunCommand,
   type DreamStatusCommand,
@@ -253,5 +254,21 @@ export function isDreamNoteRemoveCommand(
     isAgentRuntimeScope(value.runtime) &&
     typeof value.note_id === "string" &&
     value.note_id.length > 0
+  );
+}
+
+/**
+ * Shape-only guard for `dream_notes_clear`: the envelope carries no id, so the
+ * runtime scope is the whole payload and the handler needs nothing else.
+ */
+export function isDreamNotesClearCommand(
+  value: unknown,
+): value is DreamNotesClearCommand {
+  if (!isObjectRecord(value)) return false;
+  return (
+    value.type === "dream_notes_clear" &&
+    typeof value.request_id === "string" &&
+    value.request_id.length > 0 &&
+    isAgentRuntimeScope(value.runtime)
   );
 }

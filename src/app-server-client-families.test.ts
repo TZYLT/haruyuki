@@ -288,6 +288,12 @@ describe("dream family helpers", () => {
         invoke: (client) =>
           client.dreamNoteRemove({ runtime, note_id: "note-1" }),
       },
+      {
+        name: "dreamNotesClear",
+        expectedType: "dream_notes_clear",
+        responseType: "dream_notes_clear_response",
+        invoke: (client) => client.dreamNotesClear({ runtime }),
+      },
     ]);
   });
 

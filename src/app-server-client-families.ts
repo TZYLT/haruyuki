@@ -49,6 +49,8 @@ import type {
   DreamNoteAppendResponseMessage,
   DreamNoteRemoveCommand,
   DreamNoteRemoveResponseMessage,
+  DreamNotesClearCommand,
+  DreamNotesClearResponseMessage,
   DreamNotesListCommand,
   DreamNotesListResponseMessage,
   DreamRunCommand,
@@ -171,6 +173,7 @@ const FAMILY_COMMAND_TYPES: ReadonlySet<string> = new Set([
   "dream_note_append",
   "dream_notes_list",
   "dream_note_remove",
+  "dream_notes_clear",
   // compaction
   "compaction_prepare",
   "compaction_commit",
@@ -441,6 +444,17 @@ export abstract class AppServerClientFamilies {
     return this.requestFamilyCommand<DreamNoteRemoveResponseMessage>(
       { type: "dream_note_remove", ...command },
       "dream_note_remove_response",
+      options,
+    );
+  }
+
+  dreamNotesClear(
+    command: AppServerFamilyCommandBody<DreamNotesClearCommand>,
+    options: AppServerFamilyCommandOptions<DreamNotesClearResponseMessage> = {},
+  ): Promise<DreamNotesClearResponseMessage> {
+    return this.requestFamilyCommand<DreamNotesClearResponseMessage>(
+      { type: "dream_notes_clear", ...command },
+      "dream_notes_clear_response",
       options,
     );
   }

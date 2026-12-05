@@ -25,6 +25,7 @@ import { settingsManager } from "@/settings-manager";
 import type {
   DreamNoteAppendCommand,
   DreamNoteRemoveCommand,
+  DreamNotesClearCommand,
   DreamNotesListCommand,
   DreamRunCommand,
   DreamStatusCommand,
@@ -37,6 +38,7 @@ import { handleExecuteCommand } from "@/websocket/listener/commands";
 import {
   isDreamNoteAppendCommand,
   isDreamNoteRemoveCommand,
+  isDreamNotesClearCommand,
   isDreamNotesListCommand,
 } from "@/websocket/listener/dream-protocol-inbound";
 import { parseServerMessage } from "@/websocket/listener/protocol-inbound";
@@ -47,6 +49,7 @@ import {
   formatDreamRunStatusLabel,
   handleDreamNoteAppendCommand,
   handleDreamNoteRemoveCommand,
+  handleDreamNotesClearCommand,
   handleDreamNotesListCommand,
   handleDreamProtocolCommand,
   handleDreamRunCommand,
@@ -313,13 +316,8 @@ describe("dream_run", () => {
       }),
     );
 
-    const response = lastSent<{
-      success: boolean;
-      started: boolean;
-      budget_tokens?: number;
-      reason?: string;
-    }>(sent);
-    expect(response).toMatchObject({
+    const response = lastSent<Record<string, unknown>>(sent);
+    expect(response).toEqual({
       type: "dream_run_response",
       request_id: "run-1",
       success: true,
@@ -701,6 +699,26 @@ describe("dream note inbound guards", () => {
     }
   });
 
+  test("accept the clear envelope and reject a missing runtime scope", () => {
+    expect(
+      isDreamNotesClearCommand({
+        type: "dream_notes_clear",
+        request_id: "n6",
+        runtime,
+      }),
+    ).toBe(true);
+    expect(
+      isDreamNotesClearCommand({ type: "dream_notes_clear", request_id: "n7" }),
+    ).toBe(false);
+    expect(
+      isDreamNotesClearCommand({
+        type: "dream_notes_clear",
+        request_id: "",
+        runtime,
+      }),
+    ).toBe(false);
+  });
+
   test("the inbound OR-chain parses the note commands", () => {
     const commands = [
       { type: "dream_note_append", request_id: "n1", runtime, text: "x" },
@@ -711,6 +729,7 @@ describe("dream note inbound guards", () => {
         runtime,
         note_id: "note-1",
       },
+      { type: "dream_notes_clear", request_id: "n5", runtime },
     ] as const;
     for (const command of commands) {
       expect(
@@ -730,7 +749,7 @@ describe("dream note inbound guards", () => {
     ).toBeNull();
   });
 
-  test("the dream protocol handler claims all three note commands", () => {
+  test("the dream protocol handler claims all four note commands", () => {
     const queued: string[] = [];
     const context = {
       socket: {} as WebSocket,
@@ -740,7 +759,10 @@ describe("dream note inbound guards", () => {
       },
     };
     const commands: Array<
-      DreamNoteAppendCommand | DreamNotesListCommand | DreamNoteRemoveCommand
+      | DreamNoteAppendCommand
+      | DreamNotesListCommand
+      | DreamNoteRemoveCommand
+      | DreamNotesClearCommand
     > = [
       {
         type: "dream_note_append",
@@ -755,11 +777,13 @@ describe("dream note inbound guards", () => {
         runtime,
         note_id: "note-1",
       },
+      { type: "dream_notes_clear", request_id: "n4", runtime },
     ];
     for (const command of commands) {
       expect(handleDreamProtocolCommand(command, context)).toBe(true);
     }
     expect(queued).toEqual([
+      "dream_protocol_command",
       "dream_protocol_command",
       "dream_protocol_command",
       "dream_protocol_command",
@@ -922,6 +946,53 @@ describe("dream notes protocol handlers", () => {
       request_id: "remove-2",
       success: true,
       deleted: false,
+    });
+  });
+
+  test("clear empties the queue in one operation and reports the count", async () => {
+    await appendNote(AGENT, { text: "first", author: "user" });
+    await appendNote(AGENT, { text: "second", author: "user" });
+    expect(await listNotes(AGENT)).toHaveLength(2);
+
+    const { sent, socket, send } = harness();
+    const command: DreamNotesClearCommand = {
+      type: "dream_notes_clear",
+      request_id: "clear-1",
+      runtime,
+    };
+    await handleDreamNotesClearCommand(command, socket, send);
+
+    expect(lastSent<Record<string, unknown>>(sent)).toEqual({
+      type: "dream_notes_clear_response",
+      request_id: "clear-1",
+      success: true,
+      cleared: 2,
+    });
+    expect(await listNotes(AGENT)).toEqual([]);
+
+    // A second clear is a successful no-op, not an error.
+    const again = harness();
+    await handleDreamNotesClearCommand(command, again.socket, again.send);
+    expect(lastSent(again.sent)).toMatchObject({ success: true, cleared: 0 });
+  });
+
+  test("a failed clear answers the engine error instead of a false zero", async () => {
+    const { sent, socket, send } = harness();
+    await handleDreamNotesClearCommand(
+      { type: "dream_notes_clear", request_id: "clear-2", runtime },
+      socket,
+      send,
+      async () => {
+        throw new Error("the queue could not be rewritten");
+      },
+    );
+
+    expect(lastSent<Record<string, unknown>>(sent)).toEqual({
+      type: "dream_notes_clear_response",
+      request_id: "clear-2",
+      success: false,
+      cleared: 0,
+      error: "the queue could not be rewritten",
     });
   });
 });

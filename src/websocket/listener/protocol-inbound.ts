@@ -132,6 +132,7 @@ import {
 import {
   isDreamNoteAppendCommand,
   isDreamNoteRemoveCommand,
+  isDreamNotesClearCommand,
   isDreamNotesListCommand,
   isDreamRunCommand,
   isDreamStatusCommand,
@@ -2167,6 +2168,7 @@ export function parseServerMessage(
       isDreamNoteAppendCommand(parsed) ||
       isDreamNotesListCommand(parsed) ||
       isDreamNoteRemoveCommand(parsed) ||
+      isDreamNotesClearCommand(parsed) ||
       isEmbeddingStatusCommand(parsed) ||
       isEmbeddingConnectCommand(parsed) ||
       isEmbeddingEnableCommand(parsed) ||

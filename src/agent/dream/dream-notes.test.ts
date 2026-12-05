@@ -15,6 +15,7 @@ import {
   appendNote,
   claimNotes,
   clearNotes,
+  clearNotesOrThrow,
   consumeNotes,
   createDreamNoteId,
   DREAM_NOTE_MAX_QUEUE,
@@ -243,6 +244,19 @@ describe("removing notes", () => {
     expect(await listNotes(AGENT_ID)).toEqual([]);
     expect(await clearNotes(AGENT_ID)).toBe(0);
     expect(await clearNotes("never-existed")).toBe(0);
+  });
+
+  test("clearNotesOrThrow reports a failed rewrite; clearNotes stays best effort", async () => {
+    await appendNote(AGENT_ID, { text: "keep me visible", author: "user" });
+    // A directory where the store writes its temp file makes the atomic
+    // rewrite fail without touching the live queue.
+    await mkdir(`${getDreamNotesPath(AGENT_ID)}.tmp`, { recursive: true });
+
+    await expect(clearNotesOrThrow(AGENT_ID)).rejects.toThrow();
+    expect(await clearNotes(AGENT_ID)).toBe(0);
+    expect((await listNotes(AGENT_ID)).map((note) => note.text)).toEqual([
+      "keep me visible",
+    ]);
   });
 });
 

@@ -1,5 +1,10 @@
 import type WebSocket from "ws";
-import { appendNote, listNotes, removeNote } from "@/agent/dream/dream-notes";
+import {
+  appendNote,
+  clearNotesOrThrow,
+  listNotes,
+  removeNote,
+} from "@/agent/dream/dream-notes";
 import {
   type StartDreamRunInput,
   type StartDreamRunResult,
@@ -15,6 +20,8 @@ import type {
   DreamNoteAppendResponseMessage,
   DreamNoteRemoveCommand,
   DreamNoteRemoveResponseMessage,
+  DreamNotesClearCommand,
+  DreamNotesClearResponseMessage,
   DreamNotesListCommand,
   DreamNotesListResponseMessage,
   DreamRunCommand,
@@ -35,6 +42,7 @@ import {
   dreamSettingsPatchError,
   isDreamNoteAppendCommand,
   isDreamNoteRemoveCommand,
+  isDreamNotesClearCommand,
   isDreamNotesListCommand,
   isDreamRunCommand,
   isDreamStatusCommand,
@@ -79,7 +87,8 @@ type DreamProtocolCommand =
   | SetDreamSettingsCommand
   | DreamNoteAppendCommand
   | DreamNotesListCommand
-  | DreamNoteRemoveCommand;
+  | DreamNoteRemoveCommand
+  | DreamNotesClearCommand;
 
 /** What a command handler sends on the socket; injected so tests stay local. */
 type DreamSend = (payload: unknown) => boolean;
@@ -404,6 +413,42 @@ export async function handleDreamNoteRemoveCommand(
   }
 }
 
+/**
+ * `dream_notes_clear`: empty the queue with the store's atomic clear.
+ *
+ * Deliberately one operation, not a loop over `dream_note_remove`: the clear the
+ * TUI uses rewrites the file once (temp + rename), so a concurrent append cannot
+ * observe a half-empty queue and a failed rewrite is reported instead of being
+ * flattened into "nothing to clear".
+ */
+export async function handleDreamNotesClearCommand(
+  command: DreamNotesClearCommand,
+  socket: WebSocket,
+  safeSocketSend: SafeSocketSend,
+  clear: (agentId: string) => Promise<number> = clearNotesOrThrow,
+): Promise<void> {
+  const send = createDreamSend(socket, safeSocketSend);
+  try {
+    const cleared = await clear(command.runtime.agent_id);
+    const response: DreamNotesClearResponseMessage = {
+      type: "dream_notes_clear_response",
+      request_id: command.request_id,
+      success: true,
+      cleared,
+    };
+    send(response);
+  } catch (error) {
+    const response: DreamNotesClearResponseMessage = {
+      type: "dream_notes_clear_response",
+      request_id: command.request_id,
+      success: false,
+      cleared: 0,
+      error: getErrorMessage(error),
+    };
+    send(response);
+  }
+}
+
 async function handleDreamProtocolRequest(
   command: DreamProtocolCommand,
   socket: WebSocket,
@@ -431,6 +476,9 @@ async function handleDreamProtocolRequest(
     case "dream_note_remove":
       await handleDreamNoteRemoveCommand(command, socket, safeSocketSend);
       return;
+    case "dream_notes_clear":
+      await handleDreamNotesClearCommand(command, socket, safeSocketSend);
+      return;
   }
 }
 
@@ -446,7 +494,8 @@ export function handleDreamProtocolCommand(
     !isSetDreamSettingsCommand(parsed) &&
     !isDreamNoteAppendCommand(parsed) &&
     !isDreamNotesListCommand(parsed) &&
-    !isDreamNoteRemoveCommand(parsed)
+    !isDreamNoteRemoveCommand(parsed) &&
+    !isDreamNotesClearCommand(parsed)
   ) {
     return false;
   }
