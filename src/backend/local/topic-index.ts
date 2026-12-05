@@ -571,8 +571,30 @@ function healTopicIndexFile(input: {
   return changed;
 }
 
-/** Newest first, with a stable tie-break so two runs cannot disagree. */
-function sortNewestFirst(a: TopicIndexEntry, b: TopicIndexEntry): number {
+/**
+ * The sort key the index query orders by.
+ *
+ * Exported so a reader that pages through the result can compare an entry with
+ * the cursor it received without carrying a second ordering rule: the local
+ * index and the wire's keyset cursor must agree on "newest first", or a page
+ * boundary becomes a duplicate or a gap. `TopicIndexEntry` satisfies this shape.
+ */
+export type TopicIndexSortKey = Pick<
+  TopicIndexEntry,
+  "createdAt" | "conversationId" | "topicId"
+>;
+
+/**
+ * Newest first, with a stable tie-break so two runs cannot disagree.
+ *
+ * Public because the keyset cursor on the topic index wire is defined by this
+ * order: a continuation is "entries that sort after this key", and re-deriving
+ * the comparison elsewhere is how the two sides drift apart.
+ */
+export function compareTopicIndexEntriesNewestFirst(
+  a: TopicIndexSortKey,
+  b: TopicIndexSortKey,
+): number {
   const left = Date.parse(a.createdAt);
   const right = Date.parse(b.createdAt);
   const leftMillis = Number.isFinite(left) ? left : 0;
@@ -614,7 +636,8 @@ function daysCutoff(days: number | undefined): number | undefined {
  * Results are newest-first and never filtered by "is this topic still in the
  * context": the model must be able to confirm a marker it just wrote
  * (requirement §5.11.5). `hidden` conversations are excluded unless the caller
- * passes `conversationId`; that is the §5.11.7 default, not a per-call policy.
+ * passes `conversationId` or sets `includeHidden`; the former is the §5.11.7
+ * default, the latter exists so a wire can count what it does not quote.
  */
 export function queryTopicIndex(input: {
   agentId: string;
@@ -624,6 +647,14 @@ export function queryTopicIndex(input: {
   limit?: number;
   /** Same reason as `refreshTopicIndexForConversation`; the tool omits it. */
   storageDir?: string;
+  /**
+   * Return hidden conversations' entries too, for a caller that must *count*
+   * what the default query excludes (the wire reports those counts without
+   * quoting them). The default is unchanged: hidden entries are dropped unless
+   * the caller names their conversation. A caller that sets this owns keeping
+   * the text out of its answer.
+   */
+  includeHidden?: boolean;
 }): TopicIndexEntry[] {
   const storageDir = input.storageDir ?? getLocalBackendStorageDir();
   const path = topicIndexPath(storageDir, input.agentId);
@@ -649,7 +680,7 @@ export function queryTopicIndex(input: {
     entries = entries.filter(
       (entry) => entry.conversationId === scopedConversationId,
     );
-  } else {
+  } else if (input.includeHidden !== true) {
     entries = entries.filter((entry) => !entry.hidden);
   }
   if (cutoff !== undefined) {
@@ -659,7 +690,7 @@ export function queryTopicIndex(input: {
     });
   }
   entries = entries.filter((entry) => matchesKeyword(entry, terms));
-  entries.sort(sortNewestFirst);
+  entries.sort(compareTopicIndexEntriesNewestFirst);
 
   const limit = input.limit;
   if (limit !== undefined && Number.isFinite(limit) && limit > 0) {

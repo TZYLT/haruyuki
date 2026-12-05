@@ -23,9 +23,15 @@ import {
   isHiddenConversationAnnotation,
 } from "@/websocket/listener/hidden-conversation-guard";
 import {
+  isTopicIndexCommand,
   isTopicListCommand,
   isTopicMarkCommand,
 } from "@/websocket/listener/topic-protocol-inbound";
+import {
+  respondTopicIndex,
+  TOPIC_INDEX_UNVERIFIED_TEXT,
+  topicIndexFailure,
+} from "./topics-index";
 import type { RunDetachedListenerTask, SafeSocketSend } from "./types";
 
 /**
@@ -578,7 +584,13 @@ export function handleTopicsProtocolCommand(
   context: TopicsProtocolCommandContext,
 ): boolean {
   const { socket, safeSocketSend, runDetachedListenerTask } = context;
-  if (!isTopicListCommand(parsed) && !isTopicMarkCommand(parsed)) return false;
+  if (
+    !isTopicListCommand(parsed) &&
+    !isTopicMarkCommand(parsed) &&
+    !isTopicIndexCommand(parsed)
+  ) {
+    return false;
+  }
 
   const command = parsed;
   runDetachedListenerTask("topics_protocol_command", async () => {
@@ -597,11 +609,19 @@ export function handleTopicsProtocolCommand(
     try {
       backend = getBackend();
     } catch {
-      send(
-        isTopicListCommand(command)
-          ? failure(command, TOPIC_CONVERSATION_UNVERIFIED_TEXT)
-          : markFailure(command, TOPIC_CONVERSATION_UNVERIFIED_TEXT),
-      );
+      if (isTopicIndexCommand(command)) {
+        send(topicIndexFailure(command, TOPIC_INDEX_UNVERIFIED_TEXT));
+      } else {
+        send(
+          isTopicListCommand(command)
+            ? failure(command, TOPIC_CONVERSATION_UNVERIFIED_TEXT)
+            : markFailure(command, TOPIC_CONVERSATION_UNVERIFIED_TEXT),
+        );
+      }
+      return;
+    }
+    if (isTopicIndexCommand(command)) {
+      await respondTopicIndex(command, backend, send);
       return;
     }
     if (isTopicListCommand(command)) {

@@ -115,6 +115,100 @@ export interface TopicListResponseMessage {
 }
 
 /**
+ * One marker as the per-agent derived index holds it.
+ *
+ * The agent-wide list is a different question from a conversation's list: it
+ * does not need block boundaries (`listTopicBlocks` needs a transcript read per
+ * conversation) and it must not quote a hidden conversation. So the entry is the
+ * index's own shape — marker identity, where it sits, and whether its anchor
+ * survived compaction — plus the conversation it belongs to.
+ */
+export interface TopicIndexEntryWire {
+  /** The conversation this marker was written in. */
+  conversation_id: string;
+  /** The marker record's append-only id. */
+  topic_id: string;
+  title: string;
+  created_by: TopicCreatedByWire;
+  /** When the marker was written, not when its content starts. */
+  created_at: string;
+  /** `null` for a marker written into an empty context. */
+  anchor_message_id: string | null;
+  /** The anchor is no longer in that conversation's context (compaction). */
+  evicted: boolean;
+  /** F-04's per-topic section, when the marker carries one. */
+  section?: string;
+}
+
+/**
+ * Read one agent's derived topic index (`/topic list --all`).
+ *
+ * This is the agent-wide read the conversation-scoped `topic_list` cannot answer:
+ * the engine already maintains a per-agent index of every marker it wrote, and
+ * this command exposes that index instead of making a client fan out one
+ * `topic_list` per conversation.
+ *
+ * ## Scope and permission
+ *
+ * `agent_id` selects the index file; it is the one identity this command has, so
+ * there is no conversation scope to disagree with it. Another agent's markers are
+ * never in the answer. Hidden conversations are excluded and only their counts
+ * are reported (`hidden_conversations`, `hidden_markers`) — no title, section or
+ * id of a hidden conversation reaches the response.
+ *
+ * ## Paging
+ *
+ * `limit` bounds one page (default 100, maximum 200) and `cursor` is the opaque
+ * `next_cursor` of the previous page. The cursor is a keyset (created-at, then
+ * conversation id, then marker id), not an offset, so a marker written between
+ * two pages neither duplicates nor skips a row. `total` is the number of
+ * matching non-hidden markers and is the same on every page.
+ */
+export interface TopicIndexCommand {
+  type: "topic_index";
+  request_id: string;
+  /** The agent whose index is read. */
+  agent_id: string;
+  /**
+   * Filter on title and section, matched with the same tokenizer the search
+   * command uses. Omitted or blank means no filter.
+   */
+  keyword?: string;
+  /** Only markers created within this many days. Omitted means no age filter. */
+  days?: number;
+  /** Page size; default 100, maximum 200. */
+  limit?: number;
+  /** Opaque continuation token; absent reads the first page. */
+  cursor?: string;
+}
+
+/**
+ * The page, or a refusal.
+ *
+ * Every key is present in both cases so a client reads one shape: a refusal
+ * carries empty `entries`, zero counts and `error`.
+ */
+export interface TopicIndexResponseMessage {
+  type: "topic_index_response";
+  request_id: string;
+  success: boolean;
+  agent_id: string;
+  /** The page, newest first. */
+  entries: TopicIndexEntryWire[];
+  /** Matching non-hidden markers before paging; identical on every page. */
+  total: number;
+  /** Another page exists after `next_cursor`. */
+  has_more: boolean;
+  /** Continuation for the next page; `null` on the last page. */
+  next_cursor: string | null;
+  /** Hidden conversations whose markers matched the filters; never listed. */
+  hidden_conversations: number;
+  /** Markers in those hidden conversations; counted, never quoted. */
+  hidden_markers: number;
+  error?: string;
+}
+
+/**
  * Append a topic marker to one conversation (P-08).
  *
  * `title` and `summary` travel in the shape `TopicMark` already validates, and

@@ -1,4 +1,5 @@
 import type {
+  TopicIndexCommand,
   TopicListCommand,
   TopicMarkCommand,
 } from "@/types/topic-protocol";
@@ -44,5 +45,28 @@ export function isTopicMarkCommand(value: unknown): value is TopicMarkCommand {
     isNonEmptyString(value.title) &&
     (value.agent_id === undefined || isNonEmptyString(value.agent_id)) &&
     (value.summary === undefined || typeof value.summary === "string")
+  );
+}
+
+/**
+ * Shape guard for `topic_index` (the agent-wide derived index read).
+ *
+ * Only the envelope and the *types* are checked here; ranges and the cursor are
+ * the handler's business. A guard that rejected `limit: 0` would make the router
+ * drop the frame unanswered, and a client would see a timeout instead of the
+ * reason — the same boundary `recall_settings_set` draws.
+ */
+export function isTopicIndexCommand(
+  value: unknown,
+): value is TopicIndexCommand {
+  if (!isObjectRecord(value)) return false;
+  return (
+    value.type === "topic_index" &&
+    isNonEmptyString(value.request_id) &&
+    isNonEmptyString(value.agent_id) &&
+    (value.keyword === undefined || typeof value.keyword === "string") &&
+    (value.days === undefined || typeof value.days === "number") &&
+    (value.limit === undefined || typeof value.limit === "number") &&
+    (value.cursor === undefined || typeof value.cursor === "string")
   );
 }

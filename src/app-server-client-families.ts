@@ -109,6 +109,8 @@ import type {
   SetDreamSettingsResponseMessage,
   SyncMemfsCommand,
   SyncMemfsResponseMessage,
+  TopicIndexCommand,
+  TopicIndexResponseMessage,
   TopicListCommand,
   TopicListResponseMessage,
   TopicMarkCommand,
@@ -204,6 +206,7 @@ const FAMILY_COMMAND_TYPES: ReadonlySet<string> = new Set([
   "embedding_device_test",
   // M1 additive families
   "context_pending",
+  "topic_index",
   "topic_list",
   "topic_mark",
   // 0.7.0 batch 2
@@ -742,6 +745,23 @@ export abstract class AppServerClientFamilies {
     return this.requestFamilyCommand<TopicMarkResponseMessage>(
       { type: "topic_mark", ...command },
       "topic_mark_response",
+      options,
+    );
+  }
+
+  /**
+   * Read the agent-wide derived topic index (`/topic list --all`).
+   *
+   * The agent-scoped counterpart of {@link topicList}: one page of markers across
+   * every (non-hidden) conversation, with a keyset cursor for the next page.
+   */
+  topicIndex(
+    command: AppServerFamilyCommandBody<TopicIndexCommand>,
+    options: AppServerFamilyCommandOptions<TopicIndexResponseMessage> = {},
+  ): Promise<TopicIndexResponseMessage> {
+    return this.requestFamilyCommand<TopicIndexResponseMessage>(
+      { type: "topic_index", ...command },
+      "topic_index_response",
       options,
     );
   }

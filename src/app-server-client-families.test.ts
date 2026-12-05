@@ -581,6 +581,14 @@ describe("context pending / topics family helpers", () => {
           }),
       },
       {
+        name: "topicIndex",
+        expectedType: "topic_index",
+        responseType: "topic_index_response",
+        body: { agent_id: "agent-1", limit: 25 },
+        invoke: (client) =>
+          client.topicIndex({ agent_id: "agent-1", limit: 25 }),
+      },
+      {
         name: "topicList",
         expectedType: "topic_list",
         responseType: "topic_list_response",
@@ -923,6 +931,7 @@ const FAMILY_COMMAND_DISCRIMINANTS = [
   "embedding_device",
   "embedding_device_test",
   "context_pending",
+  "topic_index",
   "topic_list",
   "topic_mark",
 ] as const;

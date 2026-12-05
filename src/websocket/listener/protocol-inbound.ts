@@ -181,6 +181,7 @@ import {
   isRecallSettingsSetCommand,
 } from "./recall-settings-protocol-inbound";
 import {
+  isTopicIndexCommand,
   isTopicListCommand,
   isTopicMarkCommand,
 } from "./topic-protocol-inbound";
@@ -2185,6 +2186,7 @@ export function parseServerMessage(
       isCompactionCancelCommand(parsed) ||
       isUsageAggregateCommand(parsed) ||
       isContextPendingCommand(parsed) ||
+      isTopicIndexCommand(parsed) ||
       isTopicListCommand(parsed) ||
       isTopicMarkCommand(parsed) ||
       isMessageSearchCommand(parsed) ||

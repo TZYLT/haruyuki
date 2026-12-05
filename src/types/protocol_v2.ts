@@ -138,6 +138,8 @@ import type {
   RemoveQueueItemResponse,
 } from "./task-control-protocol";
 import type {
+  TopicIndexCommand,
+  TopicIndexResponseMessage,
   TopicListCommand,
   TopicListResponseMessage,
   TopicMarkCommand,
@@ -2612,6 +2614,7 @@ export type WsProtocolCommand =
   | EmbeddingProtocol.EmbeddingDeviceTestCommand
   | UsageAggregateCommand
   | ContextPendingCommand
+  | TopicIndexCommand
   | TopicListCommand
   | TopicMarkCommand
   | MessageSearchCommand
@@ -2759,6 +2762,7 @@ export type WsProtocolMessage =
   | EmbeddingProtocol.EmbeddingDeviceTestResponseMessage
   | SubagentProtocol.LaunchSubagentResponse
   | ContextPendingResponseMessage
+  | TopicIndexResponseMessage
   | TopicListResponseMessage
   | TopicMarkResponseMessage
   | MessageSearchResponseMessage

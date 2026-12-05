@@ -184,6 +184,7 @@ const COVERED = {
   embedding_device_test: true,
   usage_aggregate: true,
   context_pending: true,
+  topic_index: true,
   topic_list: true,
   topic_mark: true,
   message_search: true,
