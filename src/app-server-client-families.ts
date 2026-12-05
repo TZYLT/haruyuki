@@ -87,6 +87,10 @@ import type {
   EmbeddingStatusResponseMessage,
   GetDreamSettingsCommand,
   GetDreamSettingsResponseMessage,
+  HooksConfigGetCommand,
+  HooksConfigGetResponseMessage,
+  HooksConfigSetCommand,
+  HooksConfigSetResponseMessage,
   McpServersGetCommand,
   McpServersGetResponseMessage,
   McpServersSetCommand,
@@ -193,6 +197,9 @@ const FAMILY_COMMAND_TYPES: ReadonlySet<string> = new Set([
   "disable_memfs",
   "sync_memfs",
   "reset_memfs",
+  // hooks configuration
+  "hooks_config_get",
+  "hooks_config_set",
   // local MCP configuration
   "mcp_servers_get",
   "mcp_servers_set",
@@ -901,6 +908,32 @@ export abstract class AppServerClientFamilies {
     return this.requestFamilyCommand<MemoryRemotePushResponseMessage>(
       { type: "memory_remote_push", ...command },
       "memory_remote_push_response",
+      options,
+    );
+  }
+
+  // ── Hooks configuration ───────────────────────────────────────────
+
+  /** Read one stored hooks layer (`user`, `project` or `project-local`). */
+  hooksConfigGet(
+    command: AppServerFamilyCommandBody<HooksConfigGetCommand>,
+    options: AppServerFamilyCommandOptions<HooksConfigGetResponseMessage> = {},
+  ): Promise<HooksConfigGetResponseMessage> {
+    return this.requestFamilyCommand<HooksConfigGetResponseMessage>(
+      { type: "hooks_config_get", ...command },
+      "hooks_config_get_response",
+      options,
+    );
+  }
+
+  /** Replace one stored hooks layer; saving never runs a hook. */
+  hooksConfigSet(
+    command: AppServerFamilyCommandBody<HooksConfigSetCommand>,
+    options: AppServerFamilyCommandOptions<HooksConfigSetResponseMessage> = {},
+  ): Promise<HooksConfigSetResponseMessage> {
+    return this.requestFamilyCommand<HooksConfigSetResponseMessage>(
+      { type: "hooks_config_set", ...command },
+      "hooks_config_set_response",
       options,
     );
   }

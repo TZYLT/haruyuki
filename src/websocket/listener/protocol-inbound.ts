@@ -156,6 +156,10 @@ import {
   isEmbeddingStatusCommand,
 } from "./embedding-protocol-inbound";
 import {
+  isHooksConfigGetCommand,
+  isHooksConfigSetCommand,
+} from "./hooks-protocol-inbound";
+import {
   getInputToolSelectionError,
   isClientToolsetConfig,
 } from "./input-tool-selection";
@@ -2193,6 +2197,8 @@ export function parseServerMessage(
       isCompactionCancelCommand(parsed) ||
       isUsageAggregateCommand(parsed) ||
       isWorkflowExecutionsListCommand(parsed) ||
+      isHooksConfigGetCommand(parsed) ||
+      isHooksConfigSetCommand(parsed) ||
       isMcpServersGetCommand(parsed) ||
       isMcpServersSetCommand(parsed) ||
       isContextPendingCommand(parsed) ||

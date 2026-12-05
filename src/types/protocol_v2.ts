@@ -93,6 +93,12 @@ import type {
   WriteFileResponseMessage,
 } from "./file-write-protocol";
 import type {
+  HooksConfigGetCommand,
+  HooksConfigGetResponseMessage,
+  HooksConfigSetCommand,
+  HooksConfigSetResponseMessage,
+} from "./hooks-protocol";
+import type {
   LoopErrorMessage,
   LoopState,
   RetryMessage,
@@ -180,6 +186,7 @@ export type * from "./dream-protocol";
 export type * from "./embedding-protocol";
 export type * from "./external-tool-protocol";
 export type * from "./file-write-protocol";
+export type * from "./hooks-protocol";
 export type * from "./loop-status-protocol";
 export type * from "./mcp-protocol";
 export type * from "./memfs-protocol";
@@ -2544,6 +2551,8 @@ export type WsProtocolCommand =
   | MemoryRemoteProtocol.MemoryRemotePushCommand
   | McpServersGetCommand
   | McpServersSetCommand
+  | HooksConfigGetCommand
+  | HooksConfigSetCommand
   | ListModelsCommand
   | ListConnectProvidersCommand
   | ConnectProviderCommand
@@ -2688,6 +2697,8 @@ export type WsProtocolMessage =
   | MemoryRemoteProtocol.MemoryRemotePushResponseMessage
   | McpServersGetResponseMessage
   | McpServersSetResponseMessage
+  | HooksConfigGetResponseMessage
+  | HooksConfigSetResponseMessage
   | MemoryUpdatedMessage
   | ListModelsResponseMessage
   | ListConnectProvidersResponseMessage

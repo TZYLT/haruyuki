@@ -31,6 +31,7 @@ import { handleCronProtocolCommand } from "./commands/cron";
 import { handleDreamProtocolCommand } from "./commands/dream";
 import { handleEmbeddingProtocolCommand } from "./commands/embedding";
 import { handleGitBranchCommand } from "./commands/git-branches";
+import { handleHooksProtocolCommand } from "./commands/hooks";
 import { handleMcpServersProtocolCommand } from "./commands/mcp-servers";
 import { handleMemfsProtocolCommand } from "./commands/memfs";
 import { handleMemfsSyncedMemoryProtocolCommand } from "./commands/memory-command-sync";
@@ -632,6 +633,10 @@ export function createListenerMessageHandler(
         return;
       }
 
+      if (handleHooksProtocolCommand(parsed, familyContext)) {
+        return;
+      }
+
       if (handleMcpServersProtocolCommand(parsed, familyContext)) {
         return;
       }
@@ -647,23 +652,11 @@ export function createListenerMessageHandler(
         return;
       }
 
-      if (
-        handleMemfsProtocolCommand(parsed, {
-          socket,
-          safeSocketSend,
-          runDetachedListenerTask,
-        })
-      ) {
+      if (handleMemfsProtocolCommand(parsed, familyContext)) {
         return;
       }
 
-      if (
-        handleMemoryRemoteProtocolCommand(parsed, {
-          socket,
-          safeSocketSend,
-          runDetachedListenerTask,
-        })
-      ) {
+      if (handleMemoryRemoteProtocolCommand(parsed, familyContext)) {
         return;
       }
 

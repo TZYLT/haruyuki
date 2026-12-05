@@ -185,6 +185,8 @@ const COVERED = {
   embedding_device_test: true,
   usage_aggregate: true,
   workflow_executions_list: true,
+  hooks_config_get: true,
+  hooks_config_set: true,
   mcp_servers_get: true,
   mcp_servers_set: true,
   context_pending: true,
