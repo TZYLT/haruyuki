@@ -86,18 +86,15 @@ describe("M5-A protocol wire contract", () => {
 
     const invalid = [
       { type: "dream_status", request_id: "r1", runtime: {} },
+      // A `set_dream_settings` frame whose *envelope* is malformed is still
+      // dropped here; an invalid patch or scope is the handler's answer now
+      // (see dream-settings-rejection.test), because a guard rejection would
+      // leave the client without a reply.
       {
         type: "set_dream_settings",
-        request_id: "r2",
-        runtime,
-        settings: { enabled: "yes" },
-      },
-      {
-        type: "set_dream_settings",
-        request_id: "r3",
+        request_id: "",
         runtime,
         settings: { enabled: true },
-        scope: "local_project",
       },
       {
         type: "compaction_commit",

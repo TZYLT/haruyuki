@@ -4,7 +4,6 @@ import type {
   DreamNoteRemoveCommand,
   DreamNotesListCommand,
   DreamRunCommand,
-  DreamSettingsPatch,
   DreamStatusCommand,
   GetDreamSettingsCommand,
   SetDreamSettingsCommand,
@@ -35,28 +34,37 @@ function isIdleWindow(value: unknown): boolean {
   );
 }
 
-function isDreamTierRecord(value: unknown): boolean {
-  if (!isObjectRecord(value)) return false;
-  return DREAM_TIERS.every(
-    (tier: DreamTier) =>
-      value[tier] === undefined || typeof value[tier] === "boolean",
-  );
-}
-
-function isDreamSettingsPatch(value: unknown): value is DreamSettingsPatch {
-  if (!isObjectRecord(value)) return false;
+/**
+ * Why a dream settings patch is unacceptable, or `null` when it is fine.
+ *
+ * The one value-domain rule for the family, exported so the **handler** can use
+ * it instead of the guard: a guard that rejects a frame makes the router drop it
+ * unanswered, and a client that typed a negative budget would only see its
+ * request time out. Every check here is the check the guard used to make, and
+ * every message names the field so the refusal is actionable; the acceptance
+ * set is unchanged.
+ */
+export function dreamSettingsPatchError(value: unknown): string | null {
+  if (!isObjectRecord(value)) return "settings must be an object";
   if (value.enabled !== undefined && typeof value.enabled !== "boolean") {
-    return false;
+    return "enabled must be a boolean";
   }
   if (
     value.permissionMode !== undefined &&
     !isPermissionTier(value.permissionMode)
   ) {
-    return false;
+    return `permissionMode must be one of ${PERMISSION_TIERS.join(", ")}`;
   }
   if (value.idleWindows !== undefined) {
-    if (!Array.isArray(value.idleWindows)) return false;
-    if (!value.idleWindows.every(isIdleWindow)) return false;
+    if (!Array.isArray(value.idleWindows)) {
+      return "idleWindows must be an array";
+    }
+    const invalidIndex = value.idleWindows.findIndex(
+      (window) => !isIdleWindow(window),
+    );
+    if (invalidIndex !== -1) {
+      return `idleWindows[${invalidIndex}] must be {start: "HH:MM", end: "HH:MM"}`;
+    }
   }
   for (const key of [
     "silenceMinutes",
@@ -69,12 +77,16 @@ function isDreamSettingsPatch(value: unknown): value is DreamSettingsPatch {
       field !== undefined &&
       (!Number.isInteger(field) || (field as number) < 0)
     ) {
-      return false;
+      return `${key} must be an integer >= 0`;
     }
   }
   if (value.budgetFactor !== undefined) {
-    if (typeof value.budgetFactor !== "number") return false;
-    if (!(value.budgetFactor > 0)) return false;
+    if (typeof value.budgetFactor !== "number") {
+      return "budgetFactor must be a number > 0";
+    }
+    if (!(value.budgetFactor > 0)) {
+      return "budgetFactor must be a number > 0";
+    }
   }
   const maxPerDay = value.maxPerDay;
   if (maxPerDay !== undefined && maxPerDay !== null) {
@@ -83,7 +95,7 @@ function isDreamSettingsPatch(value: unknown): value is DreamSettingsPatch {
       !Number.isInteger(maxPerDay) ||
       maxPerDay < 0
     ) {
-      return false;
+      return "maxPerDay must be null or an integer >= 0";
     }
   }
   const timeLimitMinutes = value.timeLimitMinutes;
@@ -93,19 +105,31 @@ function isDreamSettingsPatch(value: unknown): value is DreamSettingsPatch {
       !Number.isInteger(timeLimitMinutes) ||
       timeLimitMinutes <= 0
     ) {
-      return false;
+      return "timeLimitMinutes must be null or an integer > 0";
     }
   }
-  if (value.tiers !== undefined && !isDreamTierRecord(value.tiers)) {
-    return false;
+  if (value.tiers !== undefined) {
+    if (!isObjectRecord(value.tiers)) {
+      return "tiers must be an object";
+    }
+    const invalidTier = DREAM_TIERS.find(
+      (tier: DreamTier) =>
+        value.tiers !== undefined &&
+        isObjectRecord(value.tiers) &&
+        value.tiers[tier] !== undefined &&
+        typeof value.tiers[tier] !== "boolean",
+    );
+    if (invalidTier !== undefined) {
+      return `tiers.${invalidTier} must be a boolean`;
+    }
   }
   if (
     value.autoTrigger !== undefined &&
     typeof value.autoTrigger !== "boolean"
   ) {
-    return false;
+    return "autoTrigger must be a boolean";
   }
-  return true;
+  return null;
 }
 
 export function isDreamStatusCommand(
@@ -143,23 +167,29 @@ export function isGetDreamSettingsCommand(
   );
 }
 
+/**
+ * Envelope guard for `set_dream_settings`.
+ *
+ * The patch and the scope are **not** validated here, deliberately: a guard that
+ * rejects them makes the router drop the frame unanswered, and a client that sent
+ * a negative budget or an unknown scope would only see its request time out. The
+ * handler runs `dreamSettingsPatchError` and checks the scope, then answers with
+ * `invalid_dream_settings_patch: …` / its scope sentence and writes nothing.
+ *
+ * Only the shape the handler dereferences is required: the discriminant, a
+ * non-empty request id, an agent runtime scope. `settings` may be any value; the
+ * handler refuses a non-object one with a reason instead of having the guard
+ * swallow the frame.
+ */
 export function isSetDreamSettingsCommand(
   value: unknown,
 ): value is SetDreamSettingsCommand {
   if (!isObjectRecord(value)) return false;
-  if (
-    value.type !== "set_dream_settings" ||
-    typeof value.request_id !== "string" ||
-    value.request_id.length === 0 ||
-    !isAgentRuntimeScope(value.runtime) ||
-    !isDreamSettingsPatch(value.settings)
-  ) {
-    return false;
-  }
   return (
-    value.scope === undefined ||
-    value.scope === "global" ||
-    value.scope === "agent"
+    value.type === "set_dream_settings" &&
+    typeof value.request_id === "string" &&
+    value.request_id.length > 0 &&
+    isAgentRuntimeScope(value.runtime)
   );
 }
 

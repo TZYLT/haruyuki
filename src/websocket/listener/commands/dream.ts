@@ -30,6 +30,7 @@ import type {
 import type { DreamRunStatus } from "@/types/dream-run-metadata";
 import { getErrorMessage } from "@/utils/error";
 import {
+  dreamSettingsPatchError,
   isDreamNoteAppendCommand,
   isDreamNoteRemoveCommand,
   isDreamNotesListCommand,
@@ -212,8 +213,9 @@ export function handleGetDreamSettingsCommand(
 /**
  * `set_dream_settings`: a patch onto the global layer or this agent's override
  * map. `scope` is the two-layer vocabulary the frozen contract names; a value
- * outside it cannot reach here through the validator, but is rejected loudly
- * instead of silently writing a different layer.
+ * outside it is rejected loudly — together with every invalid patch value, which
+ * is what the guard no longer screens. Validation runs before any write, so a
+ * refused frame leaves the settings record untouched (all-or-nothing).
  */
 export function handleSetDreamSettingsCommand(
   command: SetDreamSettingsCommand,
@@ -226,6 +228,13 @@ export function handleSetDreamSettingsCommand(
     const scope = command.scope ?? "global";
     if (scope !== "global" && scope !== "agent") {
       throw new Error(`Unsupported dream settings scope: ${String(scope)}`);
+    }
+    // The guard now only claims the envelope (a rejected frame would otherwise
+    // be dropped unanswered), so the patch's value domain is checked here, before
+    // anything is written.
+    const patchError = dreamSettingsPatchError(command.settings);
+    if (patchError !== null) {
+      throw new Error(`invalid_dream_settings_patch: ${patchError}`);
     }
     if (scope === "agent") {
       updateDreamSettings(command.settings, agentId);
