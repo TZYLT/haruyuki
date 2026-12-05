@@ -705,6 +705,32 @@ describe("context pending / topics family helpers", () => {
   });
 });
 
+describe("passive-recall maintenance family helpers", () => {
+  test("every recall wrapper sends its discriminant and correlates its response", async () => {
+    await expectFamilyCorrelation([
+      {
+        name: "recallBuild",
+        expectedType: "recall_build",
+        responseType: "recall_build_response",
+        body: { runtime, timeout_ms: 5000 },
+        invoke: (client) => client.recallBuild({ runtime, timeout_ms: 5000 }),
+      },
+      {
+        name: "recallNow",
+        expectedType: "recall_now",
+        responseType: "recall_now_response",
+        body: { runtime, query: "release notes", timeout_ms: 0 },
+        invoke: (client) =>
+          client.recallNow({
+            runtime,
+            query: "release notes",
+            timeout_ms: 0,
+          }),
+      },
+    ]);
+  });
+});
+
 describe("embedding family helpers", () => {
   test("every embedding wrapper sends its discriminant and correlates its response", async () => {
     await expectFamilyCorrelation([
@@ -900,6 +926,8 @@ const FAMILY_COMMAND_DISCRIMINANTS = [
   "compaction_commit",
   "compaction_cancel",
   "usage_aggregate",
+  "recall_build",
+  "recall_now",
   "embedding_status",
   "embedding_connect",
   "embedding_enable",

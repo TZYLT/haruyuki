@@ -105,6 +105,7 @@ import type {
   AgentPersonalityApplyCommand,
   AgentPersonalityApplyResponseMessage,
 } from "./personality-protocol";
+import type * as RecallProtocol from "./recall-protocol";
 import type {
   RecallSettingsGetCommand,
   RecallSettingsGetResponseMessage,
@@ -167,6 +168,7 @@ export type * from "./loop-status-protocol";
 export type * from "./message-search-protocol";
 export type * from "./permission-rules-protocol";
 export type * from "./personality-protocol";
+export type * from "./recall-protocol";
 export type * from "./recall-settings-protocol";
 export type * from "./runtime-scope";
 export type * from "./runtime-start-protocol";
@@ -2602,6 +2604,8 @@ export type WsProtocolCommand =
   | TopicListCommand
   | TopicMarkCommand
   | MessageSearchCommand
+  | RecallProtocol.RecallBuildCommand
+  | RecallProtocol.RecallNowCommand
   | RecallSettingsGetCommand
   | RecallSettingsSetCommand
   | AgentPersonalityApplyCommand;
@@ -2740,6 +2744,8 @@ export type WsProtocolMessage =
   | TopicListResponseMessage
   | TopicMarkResponseMessage
   | MessageSearchResponseMessage
+  | RecallProtocol.RecallBuildResponseMessage
+  | RecallProtocol.RecallNowResponseMessage
   | RecallSettingsGetResponseMessage
   | RecallSettingsSetResponseMessage
   | AgentPersonalityApplyResponseMessage;

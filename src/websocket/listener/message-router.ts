@@ -36,6 +36,7 @@ import { handleMessageSearchCommand } from "./commands/message-search";
 import { handleModelToolsetCommand } from "./commands/model-toolset";
 import { handlePersonalityCommand } from "./commands/personality";
 import { handleQueueCommand } from "./commands/queue";
+import { handleRecallProtocolCommand } from "./commands/recall";
 import { handleRecallSettingsCommand } from "./commands/recall-settings";
 import { handleRuntimeStartProtocolCommand } from "./commands/runtime-start";
 import { handleSecretsCommand } from "./commands/secrets";
@@ -689,6 +690,16 @@ export function createListenerMessageHandler(
 
       if (
         handleDreamProtocolCommand(parsed, {
+          socket,
+          safeSocketSend,
+          runDetachedListenerTask,
+        })
+      ) {
+        return;
+      }
+
+      if (
+        handleRecallProtocolCommand(parsed, {
           socket,
           safeSocketSend,
           runDetachedListenerTask,

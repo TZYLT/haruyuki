@@ -85,6 +85,10 @@ import type {
   GetDreamSettingsResponseMessage,
   MessageSearchCommand,
   MessageSearchResponseMessage,
+  RecallBuildCommand,
+  RecallBuildResponseMessage,
+  RecallNowCommand,
+  RecallNowResponseMessage,
   RecallSettingsGetCommand,
   RecallSettingsGetResponseMessage,
   RecallSettingsSetCommand,
@@ -157,6 +161,9 @@ const FAMILY_COMMAND_TYPES: ReadonlySet<string> = new Set([
   "compaction_cancel",
   // usage
   "usage_aggregate",
+  // recall maintenance
+  "recall_build",
+  "recall_now",
   // embedding
   "embedding_status",
   "embedding_connect",
@@ -712,6 +719,32 @@ export abstract class AppServerClientFamilies {
     return this.requestFamilyCommand<TopicMarkResponseMessage>(
       { type: "topic_mark", ...command },
       "topic_mark_response",
+      options,
+    );
+  }
+
+  // ── Passive-recall maintenance ─────────────────────────────────────
+
+  /** Re-index the agent's conversation corpus (`/recall build`). */
+  recallBuild(
+    command: AppServerFamilyCommandBody<RecallBuildCommand>,
+    options: AppServerFamilyCommandOptions<RecallBuildResponseMessage> = {},
+  ): Promise<RecallBuildResponseMessage> {
+    return this.requestFamilyCommand<RecallBuildResponseMessage>(
+      { type: "recall_build", ...command },
+      "recall_build_response",
+      options,
+    );
+  }
+
+  /** Run the manual probe and read its structured passages (`/recall now`). */
+  recallNow(
+    command: AppServerFamilyCommandBody<RecallNowCommand>,
+    options: AppServerFamilyCommandOptions<RecallNowResponseMessage> = {},
+  ): Promise<RecallNowResponseMessage> {
+    return this.requestFamilyCommand<RecallNowResponseMessage>(
+      { type: "recall_now", ...command },
+      "recall_now_response",
       options,
     );
   }

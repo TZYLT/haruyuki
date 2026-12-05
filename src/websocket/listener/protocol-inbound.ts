@@ -162,6 +162,10 @@ import { isMessageSearchCommand } from "./message-search-protocol-inbound";
 import { isAgentPersonalityApplyCommand } from "./personality-protocol-inbound";
 import { isResumeQueueCommand } from "./queue-pause-protocol-inbound";
 import {
+  isRecallBuildCommand,
+  isRecallNowCommand,
+} from "./recall-protocol-inbound";
+import {
   isRecallSettingsGetCommand,
   isRecallSettingsSetCommand,
 } from "./recall-settings-protocol-inbound";
@@ -2166,6 +2170,8 @@ export function parseServerMessage(
       isTopicListCommand(parsed) ||
       isTopicMarkCommand(parsed) ||
       isMessageSearchCommand(parsed) ||
+      isRecallBuildCommand(parsed) ||
+      isRecallNowCommand(parsed) ||
       isRecallSettingsGetCommand(parsed) ||
       isRecallSettingsSetCommand(parsed) ||
       isAgentPersonalityApplyCommand(parsed)

@@ -39,6 +39,14 @@ export interface RecallBuildResult {
   skipped: number;
   failures: RecallBuildFailure[];
   elapsedMs: number;
+  /**
+   * The wall-clock budget ran out before every directory in scope was visited.
+   *
+   * The counters above then describe the visited slice only: the build is not
+   * rolled back, and a later call continues from whatever sidecars exist
+   * (every conversation is re-ingested, so running it again is always safe).
+   */
+  timedOut: boolean;
 }
 
 export interface RecallBuildProgress {
@@ -62,8 +70,27 @@ export interface RecallBuildOptions {
    * callers with nothing to repaint (tests, and a CLI that is about to exit).
    */
   yieldEvery?: number;
-  /** Clock seam for the elapsed-time receipt. */
+  /** Clock seam for the elapsed-time receipt and the budget. */
   now?: () => number;
+  /**
+   * Restrict the pass to one agent's conversations.
+   *
+   * Omitted means the whole store, which is what the TUI's `/recall build`
+   * offers. A client asking about one agent must say so: the coverage counts a
+   * caller reads back are scoped to the same slice, and a whole-store walk in
+   * a shared store would otherwise report another agent's conversations.
+   */
+  agentId?: string;
+  /**
+   * Wall-clock budget for the whole pass, in milliseconds. `0` or omitted
+   * means no budget.
+   *
+   * A budget is a *reporting* boundary, not a cancellation: the conversation
+   * being indexed when time runs out finishes (indexing one directory is a
+   * synchronous unit), the result is marked {@link RecallBuildResult.timedOut},
+   * and nothing is rolled back.
+   */
+  timeoutMs?: number;
 }
 
 /** Let the event loop turn so an interactive caller can repaint. */
@@ -75,6 +102,7 @@ function yieldToEventLoop(): Promise<void> {
 
 type DirectoryOutcome =
   | { kind: "skipped" }
+  | { kind: "outside" }
   | { kind: "indexed"; records: number }
   | { kind: "failed"; reason: string };
 
@@ -85,10 +113,15 @@ type DirectoryOutcome =
  * skip: `skipped` means "there is no transcript here", and calling a damaged
  * record that would tell the user their conversation is unrecallable when the fix
  * is a repair, not patience.
+ *
+ * `outside` means the record belongs to another agent and a scoped build asked
+ * for one agent only: it is not a skip (there may be a transcript), not a
+ * failure, and not part of any count.
  */
 function indexOneDirectory(
   conversationDir: string,
   conversationKey: string,
+  agentId?: string,
 ): DirectoryOutcome {
   let conversation: LocalConversationSearchRecord | undefined;
   try {
@@ -99,7 +132,13 @@ function indexOneDirectory(
     const detail = error instanceof Error ? error.message : String(error);
     return { kind: "failed", reason: `conversation.json: ${detail}` };
   }
-  if (!conversation || !readSourceSignature(conversationDir)) {
+  if (!conversation) {
+    return { kind: "skipped" };
+  }
+  if (agentId !== undefined && conversation.agent_id !== agentId) {
+    return { kind: "outside" };
+  }
+  if (!readSourceSignature(conversationDir)) {
     // No transcript means there is nothing to recall from it; that is not a
     // failure and must not be counted as one.
     return { kind: "skipped" };
@@ -125,6 +164,7 @@ export async function buildRecallCorpus(
   const now = options.now ?? Date.now;
   const startedAt = now();
   const yieldEvery = Math.max(0, Math.trunc(options.yieldEvery ?? 0));
+  const timeoutMs = Math.max(0, Math.trunc(options.timeoutMs ?? 0));
   const directories = conversationDirectories(storageDir);
 
   const result: RecallBuildResult = {
@@ -134,16 +174,25 @@ export async function buildRecallCorpus(
     skipped: 0,
     failures: [],
     elapsedMs: 0,
+    timedOut: false,
   };
 
   for (const [index, conversationDir] of directories.entries()) {
+    if (timeoutMs > 0 && now() - startedAt >= timeoutMs) {
+      result.timedOut = true;
+      break;
+    }
     const conversationKey = basename(conversationDir);
-    const outcome = indexOneDirectory(conversationDir, conversationKey);
+    const outcome = indexOneDirectory(
+      conversationDir,
+      conversationKey,
+      options.agentId,
+    );
     if (outcome.kind === "skipped") {
       result.skipped += 1;
     } else if (outcome.kind === "failed") {
       result.failures.push({ conversationKey, reason: outcome.reason });
-    } else {
+    } else if (outcome.kind === "indexed") {
       result.conversations += 1;
       result.indexed += 1;
       result.records += outcome.records;
