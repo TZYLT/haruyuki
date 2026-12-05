@@ -280,6 +280,8 @@ const PAYLOAD_OVERRIDES: Partial<
   terminal_resize: { cols: 80, rows: 24 },
   search_files: { query: "c11-query" },
   grep_in_files: { query: "c11-query" },
+  hooks_config_get: { scope: "user" },
+  hooks_config_set: { scope: "user", hooks: {} },
   get_tree: { depth: 1 },
   write_file: { content: "c11-content" },
   edit_file: {
