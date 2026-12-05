@@ -160,6 +160,10 @@ import {
   isClientToolsetConfig,
 } from "./input-tool-selection";
 import {
+  isMcpServersGetCommand,
+  isMcpServersSetCommand,
+} from "./mcp-protocol-inbound";
+import {
   isDisableMemfsCommand,
   isResetMemfsCommand,
   isSyncMemfsCommand,
@@ -2189,6 +2193,8 @@ export function parseServerMessage(
       isCompactionCancelCommand(parsed) ||
       isUsageAggregateCommand(parsed) ||
       isWorkflowExecutionsListCommand(parsed) ||
+      isMcpServersGetCommand(parsed) ||
+      isMcpServersSetCommand(parsed) ||
       isContextPendingCommand(parsed) ||
       isTopicIndexCommand(parsed) ||
       isTopicListCommand(parsed) ||

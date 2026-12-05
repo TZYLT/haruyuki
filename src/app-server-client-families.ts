@@ -87,6 +87,10 @@ import type {
   EmbeddingStatusResponseMessage,
   GetDreamSettingsCommand,
   GetDreamSettingsResponseMessage,
+  McpServersGetCommand,
+  McpServersGetResponseMessage,
+  McpServersSetCommand,
+  McpServersSetResponseMessage,
   MemoryRemotePushCommand,
   MemoryRemotePushResponseMessage,
   MemoryRemoteSetCommand,
@@ -189,6 +193,9 @@ const FAMILY_COMMAND_TYPES: ReadonlySet<string> = new Set([
   "disable_memfs",
   "sync_memfs",
   "reset_memfs",
+  // local MCP configuration
+  "mcp_servers_get",
+  "mcp_servers_set",
   // memory repository remote
   "memory_remote_set",
   "memory_remote_unset",
@@ -894,6 +901,32 @@ export abstract class AppServerClientFamilies {
     return this.requestFamilyCommand<MemoryRemotePushResponseMessage>(
       { type: "memory_remote_push", ...command },
       "memory_remote_push_response",
+      options,
+    );
+  }
+
+  // ── Local MCP configuration ───────────────────────────────────────
+
+  /** Read one agent's configured MCP servers. */
+  mcpServersGet(
+    command: AppServerFamilyCommandBody<McpServersGetCommand>,
+    options: AppServerFamilyCommandOptions<McpServersGetResponseMessage> = {},
+  ): Promise<McpServersGetResponseMessage> {
+    return this.requestFamilyCommand<McpServersGetResponseMessage>(
+      { type: "mcp_servers_get", ...command },
+      "mcp_servers_get_response",
+      options,
+    );
+  }
+
+  /** Replace one agent's configured MCP servers. */
+  mcpServersSet(
+    command: AppServerFamilyCommandBody<McpServersSetCommand>,
+    options: AppServerFamilyCommandOptions<McpServersSetResponseMessage> = {},
+  ): Promise<McpServersSetResponseMessage> {
+    return this.requestFamilyCommand<McpServersSetResponseMessage>(
+      { type: "mcp_servers_set", ...command },
+      "mcp_servers_set_response",
       options,
     );
   }

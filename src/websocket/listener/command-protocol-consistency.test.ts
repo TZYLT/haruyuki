@@ -185,6 +185,8 @@ const COVERED = {
   embedding_device_test: true,
   usage_aggregate: true,
   workflow_executions_list: true,
+  mcp_servers_get: true,
+  mcp_servers_set: true,
   context_pending: true,
   topic_index: true,
   topic_list: true,

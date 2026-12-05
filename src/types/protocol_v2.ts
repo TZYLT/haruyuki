@@ -98,6 +98,12 @@ import type {
   RetryMessage,
   StatusMessage,
 } from "./loop-status-protocol";
+import type {
+  McpServersGetCommand,
+  McpServersGetResponseMessage,
+  McpServersSetCommand,
+  McpServersSetResponseMessage,
+} from "./mcp-protocol";
 import type * as MemfsProtocol from "./memfs-protocol";
 import type * as MemoryRemoteProtocol from "./memory-remote-protocol";
 import type {
@@ -175,6 +181,7 @@ export type * from "./embedding-protocol";
 export type * from "./external-tool-protocol";
 export type * from "./file-write-protocol";
 export type * from "./loop-status-protocol";
+export type * from "./mcp-protocol";
 export type * from "./memfs-protocol";
 export type * from "./memory-remote-protocol";
 export type * from "./message-search-protocol";
@@ -2535,6 +2542,8 @@ export type WsProtocolCommand =
   | MemoryRemoteProtocol.MemoryRemoteUnsetCommand
   | MemoryRemoteProtocol.MemoryRemoteStatusCommand
   | MemoryRemoteProtocol.MemoryRemotePushCommand
+  | McpServersGetCommand
+  | McpServersSetCommand
   | ListModelsCommand
   | ListConnectProvidersCommand
   | ConnectProviderCommand
@@ -2677,6 +2686,8 @@ export type WsProtocolMessage =
   | MemoryRemoteProtocol.MemoryRemoteUnsetResponseMessage
   | MemoryRemoteProtocol.MemoryRemoteStatusResponseMessage
   | MemoryRemoteProtocol.MemoryRemotePushResponseMessage
+  | McpServersGetResponseMessage
+  | McpServersSetResponseMessage
   | MemoryUpdatedMessage
   | ListModelsResponseMessage
   | ListConnectProvidersResponseMessage

@@ -31,6 +31,7 @@ import { handleCronProtocolCommand } from "./commands/cron";
 import { handleDreamProtocolCommand } from "./commands/dream";
 import { handleEmbeddingProtocolCommand } from "./commands/embedding";
 import { handleGitBranchCommand } from "./commands/git-branches";
+import { handleMcpServersProtocolCommand } from "./commands/mcp-servers";
 import { handleMemfsProtocolCommand } from "./commands/memfs";
 import { handleMemfsSyncedMemoryProtocolCommand } from "./commands/memory-command-sync";
 import { handleMemoryRemoteProtocolCommand } from "./commands/memory-remote";
@@ -212,6 +213,9 @@ export function createListenerMessageHandler(
     processIncomingMessage = handleIncomingMessage,
   } = params;
   const connectionId = explicitConnectionId ?? opts.connectionId;
+  // The families added after this file reached its size ceiling share one
+  // context object instead of repeating the three-field literal at each call.
+  const familyContext = { socket, safeSocketSend, runDetachedListenerTask };
 
   return async (data: WebSocket.RawData): Promise<void> => {
     const lifecycleMessage =
@@ -628,6 +632,10 @@ export function createListenerMessageHandler(
         return;
       }
 
+      if (handleMcpServersProtocolCommand(parsed, familyContext)) {
+        return;
+      }
+
       if (
         handleMemfsSyncedMemoryProtocolCommand(parsed, {
           socket,
@@ -751,13 +759,7 @@ export function createListenerMessageHandler(
         return;
       }
 
-      if (
-        handleWorkflowProtocolCommand(parsed, {
-          socket,
-          safeSocketSend,
-          runDetachedListenerTask,
-        })
-      ) {
+      if (handleWorkflowProtocolCommand(parsed, familyContext)) {
         return;
       }
 
