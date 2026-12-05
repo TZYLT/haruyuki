@@ -73,20 +73,45 @@ export interface DreamStatusResponseMessage {
   error?: string;
 }
 
+/**
+ * Largest per-run token budget a manual `dream_run` may request.
+ *
+ * The engine's own per-run setting is bounded to the same value
+ * (`dream-settings.ts`), so a wire budget can never describe an allowance the
+ * settings layer itself would refuse.
+ */
+export const DREAM_MAX_BUDGET_TOKENS = Number.MAX_SAFE_INTEGER;
+
 export interface DreamRunCommand {
   type: "dream_run";
   request_id: string;
   runtime: AgentRuntimeScope;
   /** Only manual triggers are accepted over the wire (idle/scheduled own runs). */
   trigger?: "manual";
+  /**
+   * One-run token budget, mirroring `/dream run --budget <tokens>`. Omitted
+   * means the resolved `min(pressure × factor, maxPerRun)` allowance. A value
+   * outside 1..{@link DREAM_MAX_BUDGET_TOKENS} is answered with an
+   * `invalid_dream_run_budget` error instead of being dropped by the guard.
+   */
+  budget_tokens?: number;
 }
 export interface DreamRunResponseMessage {
   type: "dream_run_response";
   request_id: string;
   success: boolean;
-  /** `false` with a `reason` when the launcher declined (lock, settings, ...). */
+  /**
+   * `false` with a `reason` when the launcher declined (lock, settings, ...).
+   * `success: true, started: false` is a refusal, not a run: the command was
+   * answered, but nothing started.
+   */
   started: boolean;
   runId?: string;
+  /**
+   * The per-run budget the engine accepted for this launch, echoed when the
+   * caller sent one. It is in force only when `started` is `true`.
+   */
+  budget_tokens?: number;
   reason?: string;
   error?: string;
 }

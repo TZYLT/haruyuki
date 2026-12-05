@@ -1,6 +1,7 @@
 import type WebSocket from "ws";
 import { appendNote, listNotes, removeNote } from "@/agent/dream/dream-notes";
 import {
+  type StartDreamRunInput,
   type StartDreamRunResult,
   startDreamRun,
 } from "@/cli/helpers/dream-launcher";
@@ -30,6 +31,7 @@ import type {
 import type { DreamRunStatus } from "@/types/dream-run-metadata";
 import { getErrorMessage } from "@/utils/error";
 import {
+  dreamRunBudgetError,
   dreamSettingsPatchError,
   isDreamNoteAppendCommand,
   isDreamNoteRemoveCommand,
@@ -149,24 +151,51 @@ export async function handleDreamStatusCommand(
   }
 }
 
-/** `dream_run`: one manual run through the same launcher as `/dream run`. */
+/**
+ * `dream_run`: one manual run through the same launcher as `/dream run`.
+ *
+ * `budget_tokens` is the wire face of `/dream run --budget`: the handler
+ * validates it (the guard must not drop the frame) and hands the accepted value
+ * to the launcher, which owns the one-run override. A validation failure is a
+ * failed command; a launcher decline stays `success: true, started: false` with
+ * its reason, which clients read as a refusal rather than a run.
+ */
 export async function handleDreamRunCommand(
   command: DreamRunCommand,
   socket: WebSocket,
   safeSocketSend: SafeSocketSend,
-  startRun: (input: {
-    agentId: string;
-  }) => Promise<StartDreamRunResult> = startDreamRun,
+  startRun: (
+    input: StartDreamRunInput,
+  ) => Promise<StartDreamRunResult> = startDreamRun,
 ): Promise<void> {
   const send = createDreamSend(socket, safeSocketSend);
+  const budgetError = dreamRunBudgetError(command.budget_tokens);
+  if (budgetError !== null) {
+    const refusal: DreamRunResponseMessage = {
+      type: "dream_run_response",
+      request_id: command.request_id,
+      success: false,
+      started: false,
+      error: `invalid_dream_run_budget: ${budgetError}`,
+    };
+    send(refusal);
+    return;
+  }
+  const budgetTokens = command.budget_tokens;
   try {
-    const result = await startRun({ agentId: command.runtime.agent_id });
+    const result = await startRun({
+      agentId: command.runtime.agent_id,
+      ...(budgetTokens === undefined
+        ? {}
+        : { budgetOverrideTokens: budgetTokens }),
+    });
     const response: DreamRunResponseMessage = {
       type: "dream_run_response",
       request_id: command.request_id,
       success: true,
       started: result.started,
       ...(result.runId === null ? {} : { runId: result.runId }),
+      ...(budgetTokens === undefined ? {} : { budget_tokens: budgetTokens }),
       ...(result.reason === undefined ? {} : { reason: result.reason }),
     };
     send(response);

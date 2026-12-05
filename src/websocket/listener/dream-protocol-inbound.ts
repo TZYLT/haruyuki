@@ -1,12 +1,13 @@
 import type { PermissionTier } from "@/cron/cron-types";
-import type {
-  DreamNoteAppendCommand,
-  DreamNoteRemoveCommand,
-  DreamNotesListCommand,
-  DreamRunCommand,
-  DreamStatusCommand,
-  GetDreamSettingsCommand,
-  SetDreamSettingsCommand,
+import {
+  DREAM_MAX_BUDGET_TOKENS,
+  type DreamNoteAppendCommand,
+  type DreamNoteRemoveCommand,
+  type DreamNotesListCommand,
+  type DreamRunCommand,
+  type DreamStatusCommand,
+  type GetDreamSettingsCommand,
+  type SetDreamSettingsCommand,
 } from "@/types/dream-protocol";
 import { DREAM_TIERS, type DreamTier } from "@/types/dream-run-metadata";
 import { isAgentRuntimeScope, isObjectRecord } from "./protocol-validation";
@@ -142,6 +143,22 @@ export function isDreamStatusCommand(
     value.request_id.length > 0 &&
     isAgentRuntimeScope(value.runtime)
   );
+}
+
+/**
+ * Why a `dream_run` budget is unacceptable, or `null` when it is fine.
+ *
+ * Value-domain rule for the one optional launch field: the guard claims the
+ * frame (so a bad budget still gets an answer) and the handler runs this before
+ * the launcher, exactly like the settings patch. `Number.isSafeInteger` is the
+ * engine's own ceiling — the per-run setting is bounded to the same value.
+ */
+export function dreamRunBudgetError(value: unknown): string | null {
+  if (value === undefined) return null;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+    return `budget_tokens must be an integer between 1 and ${DREAM_MAX_BUDGET_TOKENS}`;
+  }
+  return null;
 }
 
 export function isDreamRunCommand(value: unknown): value is DreamRunCommand {

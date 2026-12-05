@@ -20,6 +20,7 @@ import {
   listNotes,
 } from "@/agent/dream/dream-notes";
 import { __testSetBackend } from "@/backend";
+import type { StartDreamRunInput } from "@/cli/helpers/dream-launcher";
 import { settingsManager } from "@/settings-manager";
 import type {
   DreamNoteAppendCommand,
@@ -273,6 +274,91 @@ describe("dream_run", () => {
       started: false,
       error: "spawn exploded",
     });
+  });
+
+  test("a request budget reaches the launcher and is echoed back", async () => {
+    const { sent, socket, send } = harness();
+    const inputs: StartDreamRunInput[] = [];
+    await handleDreamRunCommand(
+      { ...command, budget_tokens: 1200 },
+      socket,
+      send,
+      async (input) => {
+        inputs.push(input);
+        return { started: true, runId: "dream-launch-budget" };
+      },
+    );
+
+    expect(inputs).toEqual([{ agentId: AGENT, budgetOverrideTokens: 1200 }]);
+    expect(lastSent<Record<string, unknown>>(sent)).toEqual({
+      type: "dream_run_response",
+      request_id: "run-1",
+      success: true,
+      started: true,
+      runId: "dream-launch-budget",
+      budget_tokens: 1200,
+    });
+  });
+
+  test("a declined launch echoes the accepted budget and starts nothing", async () => {
+    const { sent, socket, send } = harness();
+    await handleDreamRunCommand(
+      { ...command, budget_tokens: 900 },
+      socket,
+      send,
+      async () => ({
+        started: false,
+        runId: null,
+        reason: "a dream run is already in progress for this agent",
+      }),
+    );
+
+    const response = lastSent<{
+      success: boolean;
+      started: boolean;
+      budget_tokens?: number;
+      reason?: string;
+    }>(sent);
+    expect(response).toMatchObject({
+      type: "dream_run_response",
+      request_id: "run-1",
+      success: true,
+      started: false,
+      budget_tokens: 900,
+      reason: "a dream run is already in progress for this agent",
+    });
+  });
+
+  test("an invalid budget is refused before the launcher runs", async () => {
+    for (const budget of [
+      0,
+      -5,
+      1.5,
+      Number.NaN,
+      Number.MAX_SAFE_INTEGER + 2,
+    ]) {
+      const { sent, socket, send } = harness();
+      let launched = false;
+      await handleDreamRunCommand(
+        { ...command, budget_tokens: budget },
+        socket,
+        send,
+        async () => {
+          launched = true;
+          return { started: true, runId: "dream-launch-never" };
+        },
+      );
+
+      const response = lastSent<{
+        success: boolean;
+        started: boolean;
+        error?: string;
+      }>(sent);
+      expect(launched).toBe(false);
+      expect(response.success).toBe(false);
+      expect(response.started).toBe(false);
+      expect(response.error).toContain("invalid_dream_run_budget");
+    }
   });
 });
 
