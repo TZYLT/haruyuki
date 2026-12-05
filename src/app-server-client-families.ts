@@ -85,6 +85,14 @@ import type {
   EmbeddingStatusResponseMessage,
   GetDreamSettingsCommand,
   GetDreamSettingsResponseMessage,
+  MemoryRemotePushCommand,
+  MemoryRemotePushResponseMessage,
+  MemoryRemoteSetCommand,
+  MemoryRemoteSetResponseMessage,
+  MemoryRemoteStatusCommand,
+  MemoryRemoteStatusResponseMessage,
+  MemoryRemoteUnsetCommand,
+  MemoryRemoteUnsetResponseMessage,
   MessageSearchCommand,
   MessageSearchResponseMessage,
   RecallBuildCommand,
@@ -174,6 +182,11 @@ const FAMILY_COMMAND_TYPES: ReadonlySet<string> = new Set([
   "disable_memfs",
   "sync_memfs",
   "reset_memfs",
+  // memory repository remote
+  "memory_remote_set",
+  "memory_remote_unset",
+  "memory_remote_status",
+  "memory_remote_push",
   // embedding
   "embedding_status",
   "embedding_connect",
@@ -793,6 +806,56 @@ export abstract class AppServerClientFamilies {
     return this.requestFamilyCommand<ResetMemfsResponseMessage>(
       { type: "reset_memfs", ...command },
       "reset_memfs_response",
+      options,
+    );
+  }
+
+  // ── Memory repository remote ───────────────────────────────────────
+
+  /** Configure the optional extra git remote for an agent's memory repository. */
+  memoryRemoteSet(
+    command: AppServerFamilyCommandBody<MemoryRemoteSetCommand>,
+    options: AppServerFamilyCommandOptions<MemoryRemoteSetResponseMessage> = {},
+  ): Promise<MemoryRemoteSetResponseMessage> {
+    return this.requestFamilyCommand<MemoryRemoteSetResponseMessage>(
+      { type: "memory_remote_set", ...command },
+      "memory_remote_set_response",
+      options,
+    );
+  }
+
+  /** Remove the configured memory-repository remote. */
+  memoryRemoteUnset(
+    command: AppServerFamilyCommandBody<MemoryRemoteUnsetCommand>,
+    options: AppServerFamilyCommandOptions<MemoryRemoteUnsetResponseMessage> = {},
+  ): Promise<MemoryRemoteUnsetResponseMessage> {
+    return this.requestFamilyCommand<MemoryRemoteUnsetResponseMessage>(
+      { type: "memory_remote_unset", ...command },
+      "memory_remote_unset_response",
+      options,
+    );
+  }
+
+  /** Read the configured remote and the tail of the push log. */
+  memoryRemoteStatus(
+    command: AppServerFamilyCommandBody<MemoryRemoteStatusCommand>,
+    options: AppServerFamilyCommandOptions<MemoryRemoteStatusResponseMessage> = {},
+  ): Promise<MemoryRemoteStatusResponseMessage> {
+    return this.requestFamilyCommand<MemoryRemoteStatusResponseMessage>(
+      { type: "memory_remote_status", ...command },
+      "memory_remote_status_response",
+      options,
+    );
+  }
+
+  /** Push the memory repository now and read the summarised result. */
+  memoryRemotePush(
+    command: AppServerFamilyCommandBody<MemoryRemotePushCommand>,
+    options: AppServerFamilyCommandOptions<MemoryRemotePushResponseMessage> = {},
+  ): Promise<MemoryRemotePushResponseMessage> {
+    return this.requestFamilyCommand<MemoryRemotePushResponseMessage>(
+      { type: "memory_remote_push", ...command },
+      "memory_remote_push_response",
       options,
     );
   }

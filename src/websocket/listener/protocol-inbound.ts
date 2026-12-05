@@ -163,6 +163,12 @@ import {
   isResetMemfsCommand,
   isSyncMemfsCommand,
 } from "./memfs-protocol-inbound";
+import {
+  isMemoryRemotePushCommand,
+  isMemoryRemoteSetCommand,
+  isMemoryRemoteStatusCommand,
+  isMemoryRemoteUnsetCommand,
+} from "./memory-remote-protocol-inbound";
 import { isMessageSearchCommand } from "./message-search-protocol-inbound";
 import { isAgentPersonalityApplyCommand } from "./personality-protocol-inbound";
 import { isResumeQueueCommand } from "./queue-pause-protocol-inbound";
@@ -2080,6 +2086,10 @@ export function parseServerMessage(
       isDisableMemfsCommand(parsed) ||
       isSyncMemfsCommand(parsed) ||
       isResetMemfsCommand(parsed) ||
+      isMemoryRemoteSetCommand(parsed) ||
+      isMemoryRemoteUnsetCommand(parsed) ||
+      isMemoryRemoteStatusCommand(parsed) ||
+      isMemoryRemotePushCommand(parsed) ||
       isListModelsCommand(parsed) ||
       isListConnectProvidersCommand(parsed) ||
       isConnectProviderCommand(parsed) ||

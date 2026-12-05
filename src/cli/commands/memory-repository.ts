@@ -11,23 +11,24 @@
  *   /memory remote status       Show current URL + tail of push log
  *   /memory remote push         Force a push now (useful after a failure)
  *   /memory remote help         Show usage
+ *
+ * The repository operations live in `agent/memory-repository-service` so the
+ * app-server wire and this command answer from one implementation; this module
+ * owns only the command spelling and the receipt copy.
  */
 
 import { getCurrentAgentId } from "@/agent/context";
 import {
-  getMemoryRepositoryUrl,
-  type MemoryRepositoryPushResult,
-  pushToMemoryRepository,
-  readMemoryRepositoryPushLog,
-  setMemoryRepositoryUrl,
-  unsetMemoryRepositoryUrl,
-} from "@/agent/memory-git";
+  getMemoryRemoteStatus,
+  normalizeMemoryRemoteUrl,
+  pushMemoryRemote,
+  setMemoryRemote,
+  unsetMemoryRemote,
+} from "@/agent/memory-repository-service";
 
 export interface MemoryRepositoryCommandResult {
   output: string;
 }
-
-const INITIAL_PUSH_TIMEOUT_MS = 10_000;
 
 function resolveAgentId(): string | null {
   try {
@@ -66,42 +67,6 @@ Examples:
   /memory-repository status
   /memory remote unset`;
 
-/**
- * Normalize a user-provided URL. Accepts:
- *   https://github.com/owner/repo
- *   https://github.com/owner/repo.git
- *   git@github.com:owner/repo.git
- *   any other git-recognized URL form
- * Strips trailing slashes. Does not force `.git` — git accepts both.
- */
-function normalizeRepositoryUrl(raw: string): string {
-  return raw.trim().replace(/\/+$/, "");
-}
-
-export function redactUrl(value: string): string {
-  return value.replace(/https:\/\/([^:\s/@]+):([^@\s]+)@/gi, (match) =>
-    match.replace(/:([^:@]+)@$/, ":***@"),
-  );
-}
-
-async function pushToMemoryRepositoryWithTimeout(
-  agentId: string,
-): Promise<MemoryRepositoryPushResult | "timeout"> {
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      pushToMemoryRepository(agentId),
-      new Promise<"timeout">((resolve) => {
-        timeout = setTimeout(() => resolve("timeout"), INITIAL_PUSH_TIMEOUT_MS);
-      }),
-    ]);
-  } finally {
-    if (timeout) {
-      clearTimeout(timeout);
-    }
-  }
-}
-
 export async function handleMemoryRepositoryCommand(
   args: string[],
 ): Promise<MemoryRepositoryCommandResult> {
@@ -117,80 +82,75 @@ export async function handleMemoryRepositoryCommand(
   switch ((subcommand ?? "").toLowerCase()) {
     case "set": {
       const rawUrl = rest.join(" ").trim();
-      if (!rawUrl) {
+      if (!normalizeMemoryRemoteUrl(rawUrl)) {
         return { output: "Usage: /memory remote set <url>" };
       }
-      const url = normalizeRepositoryUrl(rawUrl);
-      if (!url) {
-        return { output: "Usage: /memory remote set <url>" };
-      }
-      const displayUrl = redactUrl(url);
 
       try {
-        await setMemoryRepositoryUrl(agentId, url);
+        const result = await setMemoryRemote(agentId, rawUrl, {
+          initialPush: true,
+        });
+        const initialPush = result.initialPush;
+        if (initialPush === null) {
+          return { output: `Memory-repository URL set to ${result.url}.` };
+        }
+        if (initialPush.timedOut) {
+          return {
+            output: `Memory-repository URL set to ${result.url}.\nInitial push still running — check /memory remote status for result.`,
+          };
+        }
+        if (initialPush.ok) {
+          return {
+            output: `Memory-repository URL set to ${result.url}.\nInitial push succeeded.`,
+          };
+        }
+        return {
+          output: `Memory-repository URL set to ${result.url}.\nInitial push failed:\n${initialPush.output}\n\nFix the issue and run /memory remote push to retry, or just wait for the next commit.`,
+        };
       } catch (err) {
         return {
           output: `Failed to set memory-repository URL: ${err instanceof Error ? err.message : String(err)}`,
         };
       }
-
-      // Best-effort initial push so the user gets immediate feedback about
-      // auth/connectivity issues, bounded so the slash command stays responsive.
-      const push = await pushToMemoryRepositoryWithTimeout(agentId);
-      if (push === "timeout") {
-        return {
-          output: `Memory-repository URL set to ${displayUrl}.\nInitial push still running — check /memory remote status for result.`,
-        };
-      }
-      if (push.ok) {
-        return {
-          output: `Memory-repository URL set to ${displayUrl}.\nInitial push succeeded.`,
-        };
-      }
-      return {
-        output: `Memory-repository URL set to ${displayUrl}.\nInitial push failed:\n${redactUrl(push.output)}\n\nFix the issue and run /memory remote push to retry, or just wait for the next commit.`,
-      };
     }
 
     case "unset":
     case "remove":
     case "delete":
     case "rm": {
-      const existing = await getMemoryRepositoryUrl(agentId);
-      if (!existing) {
+      const result = await unsetMemoryRemote(agentId);
+      if (!result.removed) {
         return { output: "No memory-repository URL was configured." };
       }
-      await unsetMemoryRepositoryUrl(agentId);
       return {
-        output: `Memory-repository URL removed (was ${redactUrl(existing)}).`,
+        output: `Memory-repository URL removed (was ${result.previousUrl}).`,
       };
     }
 
     case "status": {
-      const url = await getMemoryRepositoryUrl(agentId);
-      if (!url) {
+      const status = await getMemoryRemoteStatus(agentId);
+      if (!status.configured) {
         return {
           output:
             "No memory-repository URL configured.\nUse /memory remote set <url> to configure one.",
         };
       }
-      const log = redactUrl(readMemoryRepositoryPushLog(agentId, 20));
-      const logSection = log
-        ? `\n\nRecent push log:\n${log}`
+      const logSection = status.pushLog
+        ? `\n\nRecent push log:\n${status.pushLog}`
         : "\n\n(no commits have triggered the hook yet)";
       return {
-        output: `Memory-repository URL: ${redactUrl(url)}${logSection}`,
+        output: `Memory-repository URL: ${status.url}${logSection}`,
       };
     }
 
     case "push": {
-      const result = await pushToMemoryRepository(agentId);
+      const result = await pushMemoryRemote(agentId);
       if (result.ok) {
         return {
-          output: `Pushed ${result.branch} to ${redactUrl(result.url ?? "")}.\n${redactUrl(result.output)}`,
+          output: `Pushed ${result.branch} to ${result.url}.\n${result.output}`,
         };
       }
-      return { output: `Push failed:\n${redactUrl(result.output)}` };
+      return { output: `Push failed:\n${result.output}` };
     }
 
     case "":

@@ -664,6 +664,46 @@ describe("local MemFS maintenance family helpers", () => {
   });
 });
 
+describe("memory repository remote family helpers", () => {
+  test("every remote wrapper sends its discriminant and correlates its response", async () => {
+    const agent = { agent_id: "agent-1" };
+    await expectFamilyCorrelation([
+      {
+        name: "memoryRemoteSet",
+        expectedType: "memory_remote_set",
+        responseType: "memory_remote_set_response",
+        body: { agent_id: "agent-1", url: "https://host/memory.git" },
+        invoke: (client) =>
+          client.memoryRemoteSet({
+            ...agent,
+            url: "https://host/memory.git",
+          }),
+      },
+      {
+        name: "memoryRemoteUnset",
+        expectedType: "memory_remote_unset",
+        responseType: "memory_remote_unset_response",
+        body: agent,
+        invoke: (client) => client.memoryRemoteUnset(agent),
+      },
+      {
+        name: "memoryRemoteStatus",
+        expectedType: "memory_remote_status",
+        responseType: "memory_remote_status_response",
+        body: agent,
+        invoke: (client) => client.memoryRemoteStatus(agent),
+      },
+      {
+        name: "memoryRemotePush",
+        expectedType: "memory_remote_push",
+        responseType: "memory_remote_push_response",
+        body: agent,
+        invoke: (client) => client.memoryRemotePush(agent),
+      },
+    ]);
+  });
+});
+
 describe("embedding family helpers", () => {
   test("every embedding wrapper sends its discriminant and correlates its response", async () => {
     await expectFamilyCorrelation([
@@ -864,6 +904,10 @@ const FAMILY_COMMAND_DISCRIMINANTS = [
   "disable_memfs",
   "sync_memfs",
   "reset_memfs",
+  "memory_remote_set",
+  "memory_remote_unset",
+  "memory_remote_status",
+  "memory_remote_push",
   "embedding_status",
   "embedding_connect",
   "embedding_enable",

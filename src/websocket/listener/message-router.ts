@@ -33,6 +33,7 @@ import { handleEmbeddingProtocolCommand } from "./commands/embedding";
 import { handleGitBranchCommand } from "./commands/git-branches";
 import { handleMemfsProtocolCommand } from "./commands/memfs";
 import { handleMemfsSyncedMemoryProtocolCommand } from "./commands/memory-command-sync";
+import { handleMemoryRemoteProtocolCommand } from "./commands/memory-remote";
 import { handleMessageSearchCommand } from "./commands/message-search";
 import { handleModelToolsetCommand } from "./commands/model-toolset";
 import { handlePersonalityCommand } from "./commands/personality";
@@ -639,6 +640,16 @@ export function createListenerMessageHandler(
 
       if (
         handleMemfsProtocolCommand(parsed, {
+          socket,
+          safeSocketSend,
+          runDetachedListenerTask,
+        })
+      ) {
+        return;
+      }
+
+      if (
+        handleMemoryRemoteProtocolCommand(parsed, {
           socket,
           safeSocketSend,
           runDetachedListenerTask,

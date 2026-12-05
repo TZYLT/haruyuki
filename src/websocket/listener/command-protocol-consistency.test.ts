@@ -85,6 +85,10 @@ const COVERED = {
   disable_memfs: true,
   sync_memfs: true,
   reset_memfs: true,
+  memory_remote_set: true,
+  memory_remote_unset: true,
+  memory_remote_status: true,
+  memory_remote_push: true,
   list_models: true,
   list_connect_providers: true,
   connect_provider: true,
@@ -279,6 +283,7 @@ const PAYLOAD_OVERRIDES: Partial<
   memory_file_at_ref: { file_path: "/tmp/c11/memory.md", ref: "HEAD" },
   memory_commit_diff: { sha: "0123456" },
   write_memory_file: { content: "c11-content" },
+  memory_remote_set: { url: "https://example.test/memory.git" },
   cron_add: {
     name: "c11-task",
     description: "c11-description",
