@@ -796,7 +796,12 @@ describe("embedding family helpers", () => {
         expectedType: "embedding_space_reset",
         responseType: "embedding_space_reset_response",
         invoke: (client) =>
-          client.embeddingSpaceReset({ runtime, target: "all", confirm: true }),
+          client.embeddingSpaceReset({
+            runtime,
+            target: "all",
+            confirm: true,
+            expected_spaces: ["space-1"],
+          }),
       },
       {
         name: "embeddingProfilePin",

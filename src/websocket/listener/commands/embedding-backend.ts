@@ -128,6 +128,12 @@ export type EmbeddingSpaceResetRequest = {
   target: EmbeddingResetTarget;
   /** `false` asks for the confirmation preview; the delete never runs. */
   apply: boolean;
+  /**
+   * Confirm only: the space ids the preview showed. The helper refuses the
+   * deleting call when the target addresses a different set now, so a client
+   * cannot delete a space its preview never named.
+   */
+  expectedSpaceIds?: readonly string[];
 };
 /** The reset outcome, unchanged: the handler maps it to the wire response. */
 export type EmbeddingSpaceResetBackendValue = EmbeddingResetOutcome;
@@ -732,7 +738,12 @@ export function createEmbeddingCommandBackend(
           runtime,
           { agentId, conversationId: null },
           request.target,
-          { apply: request.apply },
+          {
+            apply: request.apply,
+            ...(request.expectedSpaceIds === undefined
+              ? {}
+              : { expectedSpaceIds: request.expectedSpaceIds }),
+          },
         );
         return { ok: true, value: outcome };
       } catch (error) {

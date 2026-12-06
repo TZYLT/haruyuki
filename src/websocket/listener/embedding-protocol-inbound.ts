@@ -35,6 +35,13 @@ const BUILD_MODES = ["incremental", "full"] as const;
 const DELETE_SCOPES = ["current", "all", "model"] as const;
 const RESET_TARGETS = ["current", "model", "all"] as const;
 
+/** Upper bound on the ids one confirm may carry; a preview list is small. */
+const MAX_EXPECTED_SPACES = 100;
+/** Upper bound on one space id; a space directory name is short. */
+const MAX_SPACE_ID_LENGTH = 128;
+/** The same segment rule the reset helper applies to a directory name. */
+const SAFE_SPACE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
 type EmbeddingEnvelope = Record<string, unknown> & {
   type: string;
   request_id: string;
@@ -248,6 +255,18 @@ export function isEmbeddingSpaceResetCommand(
   if (value.confirm !== undefined && typeof value.confirm !== "boolean") {
     return false;
   }
+  if (
+    value.expected_spaces !== undefined &&
+    !isExpectedSpaces(value.expected_spaces)
+  ) {
+    return false;
+  }
+  // A destructive call is bound to the preview it answers: without the ids that
+  // preview showed, a confirm could only delete whatever the target resolves to
+  // now. Refuse the frame instead of accepting an unbound delete.
+  if (value.confirm === true && value.expected_spaces === undefined) {
+    return false;
+  }
   if (value.target === "model") {
     // The model id is compared against stored metadata, never used as a path;
     // an empty value can therefore never match and is refused up front.
@@ -256,6 +275,27 @@ export function isEmbeddingSpaceResetCommand(
   // The terminal's parser also refuses --all/--model together; keep the two
   // spellings of the same rule aligned instead of silently ignoring the field.
   return value.model === undefined;
+}
+
+/**
+ * The space ids a confirm says its preview showed.
+ *
+ * They are only compared with the ids the target resolves to — never joined
+ * into a path and never used as a selector — but they are still bounded and
+ * shape-checked so a malformed frame is refused at the parse boundary instead
+ * of reaching the handler.
+ */
+function isExpectedSpaces(value: unknown): value is string[] {
+  if (!Array.isArray(value) || value.length > MAX_EXPECTED_SPACES) return false;
+  const seen = new Set<string>();
+  for (const id of value) {
+    if (typeof id !== "string") return false;
+    if (id.length === 0 || id.length > MAX_SPACE_ID_LENGTH) return false;
+    if (!SAFE_SPACE_ID.test(id)) return false;
+    if (seen.has(id)) return false;
+    seen.add(id);
+  }
+  return true;
 }
 
 export function isEmbeddingProfilePinCommand(

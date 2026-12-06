@@ -145,6 +145,7 @@ const commands: EmbeddingProtocolCommand[] = [
     target: "model",
     model: "bge-m3",
     confirm: true,
+    expected_spaces: ["space-1"],
   },
   {
     type: "embedding_profile_pin",

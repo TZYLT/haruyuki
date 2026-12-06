@@ -387,7 +387,12 @@ describe("embedding_space_reset target validation", () => {
     for (const target of ["current", "model", "all"] as const) {
       const extra =
         target === "model"
-          ? { target, model: "bge-m3", confirm: true }
+          ? {
+              target,
+              model: "bge-m3",
+              confirm: true,
+              expected_spaces: ["space-1"],
+            }
           : { target };
       expect(
         isEmbeddingSpaceResetCommand(frame("embedding_space_reset", extra)),
@@ -399,6 +404,76 @@ describe("embedding_space_reset target validation", () => {
         frame("embedding_space_reset", { target: "current", confirm: false }),
       ),
     ).toBe(true);
+    expect(
+      isEmbeddingSpaceResetCommand(
+        frame("embedding_space_reset", {
+          target: "all",
+          confirm: true,
+          expected_spaces: [],
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  test("requires the preview's ids on a destructive confirm", () => {
+    for (const extra of [
+      { target: "current", confirm: true },
+      { target: "all", confirm: true },
+      { target: "model", model: "bge-m3", confirm: true },
+    ]) {
+      expect(
+        isEmbeddingSpaceResetCommand(frame("embedding_space_reset", extra)),
+        JSON.stringify(extra),
+      ).toBe(false);
+    }
+  });
+
+  test("validates the confirmed ids: shape, count and duplicates", () => {
+    const accepted = [
+      ["space-1"],
+      ["space.2_x-y", "A1"],
+      Array.from({ length: 100 }, (_, index) => `space-${index}`),
+    ];
+    for (const expected of accepted) {
+      expect(
+        isEmbeddingSpaceResetCommand(
+          frame("embedding_space_reset", {
+            target: "all",
+            confirm: true,
+            expected_spaces: expected,
+          }),
+        ),
+        JSON.stringify(expected.length),
+      ).toBe(true);
+    }
+    const refused: unknown[] = [
+      "space-1",
+      null,
+      7,
+      {},
+      [7],
+      [""],
+      [null],
+      ["../space"],
+      ["space/one"],
+      [".hidden"],
+      [" space"],
+      ["x".repeat(129)],
+      Array.from({ length: 101 }, (_, index) => `space-${index}`),
+      ["space-1", "space-1"],
+    ];
+    for (const expected of refused) {
+      expect(
+        isEmbeddingSpaceResetCommand(
+          frame("embedding_space_reset", {
+            target: "all",
+            confirm: true,
+            expected_spaces: expected,
+          }),
+        ),
+        JSON.stringify(expected),
+      ).toBe(false);
+    }
   });
 
   test("requires a non-empty model id for the model target", () => {

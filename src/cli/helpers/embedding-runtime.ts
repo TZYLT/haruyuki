@@ -823,7 +823,9 @@ export function createEmbeddingRuntimePort(
       options: EmbeddingResetOptions = {},
     ): Promise<EmbeddingResetOutcome> {
       // Resolution errors propagate: the wire handler reports them as a
-      // failure, and the TUI's `reset` keeps its own text receipt.
+      // failure, and the TUI's `reset` keeps its own text receipt. The options
+      // carry the ids a confirmation preview showed, so the helper can refuse a
+      // target that changed before it removes anything.
       return resetEmbeddingSpacesWithReceipt(
         {
           scope,
@@ -831,7 +833,7 @@ export function createEmbeddingRuntimePort(
           settings: settingsOf(deps),
           root: recallRoot(deps),
         },
-        options.apply === false ? { apply: false } : {},
+        options,
       );
     },
     async configureEndpoint(

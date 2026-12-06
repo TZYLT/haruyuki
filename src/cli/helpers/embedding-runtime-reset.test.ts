@@ -28,6 +28,7 @@ import {
   writeEmbeddingIndex,
 } from "@/backend/local/embedding-format";
 import { resolveEmbeddingSpace } from "@/backend/local/embedding-space";
+import { createEmbeddingRuntimePort } from "@/cli/helpers/embedding-runtime";
 import {
   isSpaceDirInsideRoot,
   resetEmbeddingSpaces,
@@ -429,5 +430,317 @@ describe("partial failure and side effects", () => {
     expect(existsSync(sibling)).toBe(true);
     expect(snapshotTree(outside)).toEqual(before);
     expect(existsSync(join(outside, "hook-ran"))).toBe(false);
+  });
+});
+
+describe("confirm binding to the preview", () => {
+  test("a confirm deletes exactly the set its preview showed", () => {
+    const root = makeRoot();
+    const first = writeIndexedUnit({
+      root,
+      agentId: AGENT_ID,
+      spaceSettings: settings({ quantization: "float32" }),
+      conversationKey: "conv-bind-1",
+    });
+    const second = writeIndexedUnit({
+      root,
+      agentId: AGENT_ID,
+      spaceSettings: settings({ quantization: "int8" }),
+      conversationKey: "conv-bind-2",
+    });
+    const input = {
+      scope: { agentId: AGENT_ID, conversationId: null },
+      target: { kind: "all" as const },
+      settings: settings(),
+      root,
+    };
+    const preview = resetEmbeddingSpacesWithReceipt(input, { apply: false });
+    const expected = preview.matched.map((space) => space.spaceId).sort();
+    expect(expected).toEqual([basename(first), basename(second)].sort());
+
+    const outcome = resetEmbeddingSpacesWithReceipt(input, {
+      expectedSpaceIds: expected,
+    });
+
+    expect(outcome.targetChanged).toBeUndefined();
+    expect(outcome.removed.map((space) => space.spaceId).sort()).toEqual(
+      expected,
+    );
+    expect(outcome.failedSpaceIds).toEqual([]);
+    expect(existsSync(first)).toBe(false);
+    expect(existsSync(second)).toBe(false);
+  });
+
+  test("the confirmed set is compared as a set, not as a sequence", () => {
+    const root = makeRoot();
+    const first = writeIndexedUnit({
+      root,
+      agentId: AGENT_ID,
+      spaceSettings: settings({ quantization: "float32" }),
+      conversationKey: "conv-order-1",
+    });
+    const second = writeIndexedUnit({
+      root,
+      agentId: AGENT_ID,
+      spaceSettings: settings({ quantization: "int8" }),
+      conversationKey: "conv-order-2",
+    });
+    const outcome = resetEmbeddingSpacesWithReceipt(
+      {
+        scope: { agentId: AGENT_ID, conversationId: null },
+        target: { kind: "all" },
+        settings: settings(),
+        root,
+      },
+      {
+        expectedSpaceIds: [basename(second), basename(first)],
+      },
+    );
+    expect(outcome.targetChanged).toBeUndefined();
+    expect(outcome.removed).toHaveLength(2);
+    expect(existsSync(first)).toBe(false);
+    expect(existsSync(second)).toBe(false);
+  });
+
+  test("a space that appeared after the preview refuses the confirm", () => {
+    const root = makeRoot();
+    const first = writeIndexedUnit({
+      root,
+      agentId: AGENT_ID,
+      spaceSettings: settings({ quantization: "float32" }),
+      conversationKey: "conv-appeared-1",
+    });
+    const input = {
+      scope: { agentId: AGENT_ID, conversationId: null },
+      target: { kind: "all" as const },
+      settings: settings(),
+      root,
+    };
+    const preview = resetEmbeddingSpacesWithReceipt(input, { apply: false });
+    expect(preview.matched.map((space) => space.spaceId)).toEqual([
+      basename(first),
+    ]);
+
+    const second = writeIndexedUnit({
+      root,
+      agentId: AGENT_ID,
+      spaceSettings: settings({ quantization: "int8" }),
+      conversationKey: "conv-appeared-2",
+    });
+    const outcome = resetEmbeddingSpacesWithReceipt(input, {
+      expectedSpaceIds: preview.matched.map((space) => space.spaceId),
+    });
+
+    expect(outcome.targetChanged).toBe(true);
+    expect(outcome.removed).toEqual([]);
+    expect(outcome.failedSpaceIds).toEqual([]);
+    expect(outcome.expectedSpaceIds).toEqual([basename(first)]);
+    expect(outcome.currentSpaceIds).toEqual(
+      [basename(first), basename(second)].sort(),
+    );
+    expect(outcome.message).toContain("changed since the preview");
+    expect(outcome.message).toContain("nothing was deleted");
+    expect(existsSync(first)).toBe(true);
+    expect(existsSync(second)).toBe(true);
+  });
+
+  test("a space that disappeared after the preview refuses the confirm", () => {
+    const root = makeRoot();
+    const first = writeIndexedUnit({
+      root,
+      agentId: AGENT_ID,
+      spaceSettings: settings({ quantization: "float32" }),
+      conversationKey: "conv-gone-1",
+    });
+    const second = writeIndexedUnit({
+      root,
+      agentId: AGENT_ID,
+      spaceSettings: settings({ quantization: "int8" }),
+      conversationKey: "conv-gone-2",
+    });
+    const input = {
+      scope: { agentId: AGENT_ID, conversationId: null },
+      target: { kind: "all" as const },
+      settings: settings(),
+      root,
+    };
+    const preview = resetEmbeddingSpacesWithReceipt(input, { apply: false });
+    expect(preview.matched).toHaveLength(2);
+
+    rmSync(second, { recursive: true, force: true });
+    const outcome = resetEmbeddingSpacesWithReceipt(input, {
+      expectedSpaceIds: preview.matched.map((space) => space.spaceId),
+    });
+
+    expect(outcome.targetChanged).toBe(true);
+    expect(outcome.removed).toEqual([]);
+    expect(outcome.currentSpaceIds).toEqual([basename(first)]);
+    expect(existsSync(first)).toBe(true);
+    expect(existsSync(second)).toBe(false);
+  });
+
+  test("a model target whose recorded model changed refuses the confirm", () => {
+    const root = makeRoot();
+    const space = writeIndexedUnit({
+      root,
+      agentId: AGENT_ID,
+      spaceSettings: settings({ quantization: "float32" }),
+      conversationKey: "conv-model-meta",
+      modelId: "other-model",
+    });
+    const input = {
+      scope: { agentId: AGENT_ID, conversationId: null },
+      target: { kind: "model" as const, model: "other-model" },
+      settings: settings(),
+      root,
+    };
+    const preview = resetEmbeddingSpacesWithReceipt(input, { apply: false });
+    expect(preview.matched.map((fact) => fact.spaceId)).toEqual([
+      basename(space),
+    ]);
+    expect(preview.matched.map((fact) => fact.model)).toEqual(["other-model"]);
+
+    // The rebuild rewrites the same space under the current model, so the
+    // model target no longer names anything even though the directory remains.
+    writeIndexedUnit({
+      root,
+      agentId: AGENT_ID,
+      spaceSettings: settings({ quantization: "float32" }),
+      conversationKey: "conv-model-meta",
+      modelId: MODEL_ID,
+    });
+    const outcome = resetEmbeddingSpacesWithReceipt(input, {
+      expectedSpaceIds: [basename(space)],
+    });
+
+    expect(outcome.targetChanged).toBe(true);
+    expect(outcome.removed).toEqual([]);
+    expect(outcome.expectedSpaceIds).toEqual([basename(space)]);
+    expect(outcome.currentSpaceIds).toEqual([]);
+    expect(existsSync(space)).toBe(true);
+  });
+
+  test("a confirm naming another agent's space deletes nothing", () => {
+    const root = makeRoot();
+    const otherAgent = writeIndexedUnit({
+      root,
+      agentId: OTHER_AGENT_ID,
+      spaceSettings: settings(),
+      conversationKey: "conv-foreign",
+    });
+    const outcome = resetEmbeddingSpacesWithReceipt(
+      {
+        scope: { agentId: AGENT_ID, conversationId: null },
+        target: { kind: "all" },
+        settings: settings(),
+        root,
+      },
+      { expectedSpaceIds: [basename(otherAgent)] },
+    );
+
+    // The ids are compared, never used as a selector: another agent's id can
+    // only make the sets differ, and nothing is deleted.
+    expect(outcome.targetChanged).toBe(true);
+    expect(outcome.removed).toEqual([]);
+    expect(outcome.currentSpaceIds).toEqual([]);
+    expect(existsSync(otherAgent)).toBe(true);
+  });
+
+  test("a refused confirm leaves hooks and settings untouched", () => {
+    const root = makeRoot();
+    const first = writeIndexedUnit({
+      root,
+      agentId: AGENT_ID,
+      spaceSettings: settings({ quantization: "float32" }),
+      conversationKey: "conv-refusal-side-effect",
+    });
+    const outside = mkdtempSync(join(tmpdir(), "haru-embedding-refuse-home-"));
+    createdRoots.push(outside);
+    mkdirSync(join(outside, "hooks"), { recursive: true });
+    writeFileSync(
+      join(outside, "hooks", "pre-reset.sh"),
+      "#!/bin/sh\ntouch hook-ran\n",
+      "utf8",
+    );
+    const before = snapshotTree(outside);
+
+    const outcome = resetEmbeddingSpacesWithReceipt(
+      {
+        scope: { agentId: AGENT_ID, conversationId: null },
+        target: { kind: "all" },
+        settings: settings(),
+        root,
+      },
+      { expectedSpaceIds: [] },
+    );
+
+    expect(outcome.targetChanged).toBe(true);
+    expect(outcome.removed).toEqual([]);
+    expect(existsSync(first)).toBe(true);
+    expect(snapshotTree(outside)).toEqual(before);
+    expect(existsSync(join(outside, "hook-ran"))).toBe(false);
+  });
+
+  test("a confirm with an empty preview stays a stated nothing_deleted", () => {
+    const root = makeRoot();
+    const input = {
+      scope: { agentId: AGENT_ID, conversationId: null },
+      target: { kind: "current" as const },
+      settings: settings(),
+      root,
+    };
+    const preview = resetEmbeddingSpacesWithReceipt(input, { apply: false });
+    expect(preview.matched).toEqual([]);
+
+    const outcome = resetEmbeddingSpacesWithReceipt(input, {
+      expectedSpaceIds: [],
+    });
+
+    expect(outcome.targetChanged).toBeUndefined();
+    expect(outcome.matched).toEqual([]);
+    expect(outcome.removed).toEqual([]);
+    expect(outcome.message).toContain("nothing was deleted");
+  });
+});
+
+describe("runtime port seam", () => {
+  test("the port forwards the confirmed ids to the reset helper", async () => {
+    const root = makeRoot();
+    const first = writeIndexedUnit({
+      root,
+      agentId: AGENT_ID,
+      spaceSettings: settings({ quantization: "float32" }),
+      conversationKey: "conv-port-1",
+    });
+    const added = writeIndexedUnit({
+      root,
+      agentId: AGENT_ID,
+      spaceSettings: settings({ quantization: "int8" }),
+      conversationKey: "conv-port-2",
+    });
+    const port = createEmbeddingRuntimePort({
+      root,
+      readSettings: () => settings(),
+    });
+    const scope = { agentId: AGENT_ID, conversationId: null };
+    const refused = await port.resetWithReceipt?.(
+      scope,
+      { kind: "all" },
+      { expectedSpaceIds: [basename(first)] },
+    );
+    expect(refused?.targetChanged).toBe(true);
+    expect(refused?.currentSpaceIds).toEqual(
+      [basename(first), basename(added)].sort(),
+    );
+    expect(existsSync(first)).toBe(true);
+    expect(existsSync(added)).toBe(true);
+
+    const confirmed = await port.resetWithReceipt?.(
+      scope,
+      { kind: "all" },
+      { expectedSpaceIds: [basename(first), basename(added)] },
+    );
+    expect(confirmed?.targetChanged).toBeUndefined();
+    expect(confirmed?.removed).toHaveLength(2);
   });
 });

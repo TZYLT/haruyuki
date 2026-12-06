@@ -321,6 +321,7 @@ describe("embedding protocol dispatch", () => {
         runtime: RUNTIME,
         target: "all",
         confirm: true,
+        expected_spaces: ["space-1"],
       },
       {
         type: "embedding_profiles_list",

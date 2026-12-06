@@ -396,7 +396,9 @@ export interface EmbeddingSpaceResetFact {
  * compared against stored metadata, never joined into a path.
  *
  * A call without `confirm` is a preview: the engine resolves the target and
- * deletes nothing.
+ * deletes nothing. A confirm is bound to the preview it answers — it carries
+ * the preview's space ids in `expected_spaces`, and a target that addresses a
+ * different set at delete time is refused with nothing deleted.
  */
 export interface EmbeddingSpaceResetCommand {
   type: "embedding_space_reset";
@@ -407,6 +409,13 @@ export interface EmbeddingSpaceResetCommand {
   model?: string;
   /** The destructive call needs this; absent or false asks for the preview. */
   confirm?: boolean;
+  /**
+   * The space ids the preview showed; required with `confirm`. The engine
+   * recomputes the set when it deletes and refuses the whole call, deleting
+   * nothing, when the sets differ — a space appeared, disappeared or changed
+   * its recorded model in between.
+   */
+  expected_spaces?: string[];
 }
 
 export interface EmbeddingSpaceResetResponseMessage {
@@ -431,6 +440,13 @@ export interface EmbeddingSpaceResetResponseMessage {
   current_space_exists: boolean;
   /** True when this call removed that space, so a build is needed to restore it. */
   requires_rebuild: boolean;
+  /**
+   * Confirm refusal only: the ids the preview confirmed and the ids the target
+   * addresses now. Ids only; nothing was deleted, so the client can say the
+   * target changed and ask for a new preview.
+   */
+  expected_spaces?: string[];
+  current_spaces?: string[];
   /** Preview only: the destructive call needs `confirm: true` to proceed. */
   requires_confirmation?: boolean;
   /** Preview only: what a confirmed call would delete, in human words. */

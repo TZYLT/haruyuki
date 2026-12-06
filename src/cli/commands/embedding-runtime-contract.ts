@@ -62,12 +62,28 @@ export interface EmbeddingResetOutcome {
   requiresRebuild: boolean;
   /** Human-readable receipt; the TUI prints it verbatim. */
   message: string;
+  /**
+   * True when a deleting call was refused because the ids the target addresses
+   * no longer equal the set the confirmation preview showed. Nothing was
+   * deleted; {@link expectedSpaceIds} and {@link currentSpaceIds} name both sets.
+   */
+  targetChanged?: boolean;
+  /** The confirmed ids, echoed on a refused call. Ids only, sorted. */
+  expectedSpaceIds?: string[];
+  /** The ids the target addresses at delete time, on a refused call. Sorted. */
+  currentSpaceIds?: string[];
 }
 
 /** How one reset runs. */
 export interface EmbeddingResetOptions {
   /** Delete (the default) or only resolve the target for a confirmation preview. */
   readonly apply?: boolean;
+  /**
+   * The space ids a confirmation preview showed. When supplied to a deleting
+   * call, the ids the target addresses at that moment must match this set
+   * exactly; otherwise the call is refused before anything is removed.
+   */
+  readonly expectedSpaceIds?: readonly string[];
 }
 
 /** Build progress as the status face paints it. */

@@ -17,7 +17,9 @@
  * Two faces share one implementation: {@link resetEmbeddingSpaces} returns the
  * formatted receipt the TUI prints, and {@link resetEmbeddingSpacesWithReceipt}
  * returns the same facts structured for the app-server wire. A caller that only
- * wants a preview (`apply: false`) resolves the target and deletes nothing.
+ * wants a preview (`apply: false`) resolves the target and deletes nothing; a
+ * deleting caller can pass the ids its preview showed, and a target whose space
+ * set changed since then is refused before anything is removed.
  *
  * Layer: `cli/helpers/`. Imports `backend/local/` and the command contract.
  */
@@ -62,6 +64,13 @@ export interface ResetEmbeddingSpacesOptions {
   /** Delete (the default) or only resolve the target for a confirmation preview. */
   readonly apply?: boolean;
   /**
+   * The space ids a confirmation preview showed. When supplied to a deleting
+   * call, the ids the target addresses at that moment must match this set
+   * exactly; otherwise nothing is removed and the outcome is refused with
+   * {@link EmbeddingResetOutcome.targetChanged}.
+   */
+  readonly expectedSpaceIds?: readonly string[];
+  /**
    * Test seam for the partial-failure branch: what removes one space directory.
    * Production passes nothing and the fs remover below is used.
    */
@@ -102,6 +111,33 @@ export function resetEmbeddingSpacesWithReceipt(
       existsSync(spaceDir),
   );
   const matched = candidates.map(factOfSpace);
+  // A deleting call may name the set its preview showed. Resolution above is
+  // recomputed now, so the comparison and the removals below happen against the
+  // same directory listing: a space that appeared, disappeared or changed its
+  // recorded model between the two calls makes the sets differ, and the whole
+  // call is refused before the first directory is touched.
+  const expectedSpaceIds = options.expectedSpaceIds;
+  if (
+    apply &&
+    expectedSpaceIds !== undefined &&
+    !sameSpaceIdSet(
+      expectedSpaceIds,
+      matched.map((space) => space.spaceId),
+    )
+  ) {
+    return {
+      matched,
+      removed: [],
+      failedSpaceIds: [],
+      remainingSpaces: listEmbeddingSpaceDirs(scope.agentId, { root }).length,
+      currentSpaceExists: existsSync(currentSpaceDir),
+      requiresRebuild: false,
+      message: targetChangedReceipt(matched.length),
+      targetChanged: true,
+      expectedSpaceIds: sortedSpaceIds(expectedSpaceIds),
+      currentSpaceIds: sortedSpaceIds(matched.map((space) => space.spaceId)),
+    };
+  }
   const removed: EmbeddingResetSpaceFact[] = [];
   const failedSpaceIds: string[] = [];
   if (apply) {
@@ -153,6 +189,34 @@ export function isSpaceDirInsideRoot(
 /** The receipt fact for one stored space: its id and the model it recorded. */
 function factOfSpace(spaceDir: string): EmbeddingResetSpaceFact {
   return { spaceId: basename(spaceDir), model: readSpaceModelId(spaceDir) };
+}
+
+/** Whether two id collections name the same set, regardless of order. */
+function sameSpaceIdSet(
+  left: readonly string[],
+  right: readonly string[],
+): boolean {
+  const leftSet = new Set(left);
+  const rightSet = new Set(right);
+  if (leftSet.size !== rightSet.size) return false;
+  for (const id of leftSet) {
+    if (!rightSet.has(id)) return false;
+  }
+  return true;
+}
+
+/** A de-duplicated, sorted id list: the refusal reports ids only. */
+function sortedSpaceIds(ids: readonly string[]): string[] {
+  return [...new Set(ids)].sort();
+}
+
+/** The receipt for a confirm whose target no longer matches its preview. */
+function targetChangedReceipt(currentSpaces: number): string {
+  return [
+    "The stored vector spaces changed since the preview; nothing was deleted.",
+    `The target now addresses ${currentSpaces} space${currentSpaces === 1 ? "" : "s"}.`,
+    "Preview again to confirm the current set.",
+  ].join("\n");
 }
 
 /** The `modelId` recorded by the newest readable unit of one space. */

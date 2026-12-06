@@ -696,6 +696,7 @@ describe("production backend", () => {
     const confirmed = await h.buildBackend().spaceReset(AGENT, {
       target: { kind: "all" },
       apply: true,
+      expectedSpaceIds: ["space-1"],
     });
     expect(confirmed.ok).toBe(true);
     expect(calls).toEqual([
@@ -707,7 +708,7 @@ describe("production backend", () => {
       {
         scope: { agentId: AGENT, conversationId: null },
         target: { kind: "all" },
-        options: { apply: true },
+        options: { apply: true, expectedSpaceIds: ["space-1"] },
       },
     ]);
     // A reset is a storage deletion: it writes no settings and starts no build.

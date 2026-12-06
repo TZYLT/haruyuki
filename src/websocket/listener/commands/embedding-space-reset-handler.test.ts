@@ -14,7 +14,11 @@ import {
   createEmbeddingCommandBackend,
   type EmbeddingCommandBackend,
 } from "./embedding-backend";
-import { handleEmbeddingSpaceResetCommand } from "./embedding-space-reset-handler";
+import {
+  handleEmbeddingSpaceResetCommand,
+  SPACE_RESET_EXPECTED_SPACES_REQUIRED,
+  SPACE_RESET_TARGET_CHANGED,
+} from "./embedding-space-reset-handler";
 import type { SafeSocketSend } from "./types";
 
 const RUNTIME: AgentRuntimeScope = {
@@ -24,7 +28,11 @@ const RUNTIME: AgentRuntimeScope = {
 
 function command(
   target: "current" | "model" | "all" = "all",
-  extra: { model?: string; confirm?: boolean } = {},
+  extra: {
+    model?: string;
+    confirm?: boolean;
+    expectedSpaces?: string[];
+  } = {},
 ): EmbeddingSpaceResetCommand {
   return {
     type: "embedding_space_reset",
@@ -33,6 +41,9 @@ function command(
     target,
     ...(extra.model === undefined ? {} : { model: extra.model }),
     ...(extra.confirm === undefined ? {} : { confirm: extra.confirm }),
+    ...(extra.expectedSpaces === undefined
+      ? {}
+      : { expected_spaces: extra.expectedSpaces }),
   };
 }
 
@@ -129,7 +140,10 @@ describe("spaceReset handler", () => {
     });
     const { sent, socket, send } = harness();
     await handleEmbeddingSpaceResetCommand(
-      command("all", { confirm: true }),
+      command("all", {
+        confirm: true,
+        expectedSpaces: ["space-a", "space-b"],
+      }),
       socket,
       send,
       backend,
@@ -169,7 +183,7 @@ describe("spaceReset handler", () => {
     });
     const { sent, socket, send } = harness();
     await handleEmbeddingSpaceResetCommand(
-      command("current", { confirm: true }),
+      command("current", { confirm: true, expectedSpaces: [] }),
       socket,
       send,
       backend,
@@ -191,7 +205,7 @@ describe("spaceReset handler", () => {
     });
     const { sent, socket, send } = harness();
     await handleEmbeddingSpaceResetCommand(
-      command("all", { confirm: true }),
+      command("all", { confirm: true, expectedSpaces: ["space-a"] }),
       socket,
       send,
       backend,
@@ -220,7 +234,7 @@ describe("spaceReset handler", () => {
     });
     const { sent, socket, send } = harness();
     await handleEmbeddingSpaceResetCommand(
-      command("all", { confirm: true }),
+      command("all", { confirm: true, expectedSpaces: ["space-a"] }),
       socket,
       send,
       backend,
@@ -230,5 +244,201 @@ describe("spaceReset handler", () => {
       success: false,
       error: "recall root is unreadable",
     });
+  });
+});
+
+describe("spaceReset confirm binding", () => {
+  test("a confirm forwards the preview's ids and nothing else", async () => {
+    const requests: Array<{
+      apply: boolean;
+      expectedSpaceIds?: readonly string[];
+    }> = [];
+    const backend: EmbeddingCommandBackend = createEmbeddingCommandBackend({
+      spaceReset: async (_agentId, request) => {
+        requests.push({
+          apply: request.apply,
+          ...(request.expectedSpaceIds === undefined
+            ? {}
+            : { expectedSpaceIds: request.expectedSpaceIds }),
+        });
+        return {
+          ok: true,
+          value: {
+            matched: [{ spaceId: "space-a", model: "bge-m3" }],
+            removed: [{ spaceId: "space-a", model: "bge-m3" }],
+            failedSpaceIds: [],
+            remainingSpaces: 0,
+            currentSpaceExists: false,
+            requiresRebuild: true,
+            message: "",
+          },
+        };
+      },
+    });
+    const { sent, socket, send } = harness();
+    await handleEmbeddingSpaceResetCommand(
+      command("all", { confirm: true, expectedSpaces: ["space-a"] }),
+      socket,
+      send,
+      backend,
+    );
+    expect(requests).toEqual([{ apply: true, expectedSpaceIds: ["space-a"] }]);
+    expect(lastSent(sent)).toMatchObject({
+      success: true,
+      removed_spaces: 1,
+      nothing_deleted: false,
+    });
+    expect(lastSent(sent)).not.toHaveProperty("expected_spaces");
+  });
+
+  test("a preview ignores a stray expected set and forwards no ids", async () => {
+    const seen: Array<{ apply: boolean; forwarded: boolean }> = [];
+    const backend: EmbeddingCommandBackend = createEmbeddingCommandBackend({
+      spaceReset: async (_agentId, request) => {
+        seen.push({
+          apply: request.apply,
+          forwarded: request.expectedSpaceIds !== undefined,
+        });
+        return {
+          ok: true,
+          value: {
+            matched: [{ spaceId: "space-a", model: "bge-m3" }],
+            removed: [],
+            failedSpaceIds: [],
+            remainingSpaces: 1,
+            currentSpaceExists: true,
+            requiresRebuild: false,
+            message: "Would delete 1 vector space.",
+          },
+        };
+      },
+    });
+    const { sent, socket, send } = harness();
+    await handleEmbeddingSpaceResetCommand(
+      command("all", { expectedSpaces: ["space-a"] }),
+      socket,
+      send,
+      backend,
+    );
+    expect(seen).toEqual([{ apply: false, forwarded: false }]);
+    expect(lastSent(sent)).toMatchObject({
+      success: true,
+      removed_spaces: 0,
+      requires_confirmation: true,
+    });
+  });
+
+  test("a confirm without the preview's ids is refused before the backend runs", async () => {
+    let calls = 0;
+    const backend: EmbeddingCommandBackend = createEmbeddingCommandBackend({
+      spaceReset: async () => {
+        calls += 1;
+        throw new Error("the backend must not run");
+      },
+    });
+    const { sent, socket, send } = harness();
+    await handleEmbeddingSpaceResetCommand(
+      command("all", { confirm: true }),
+      socket,
+      send,
+      backend,
+    );
+    expect(calls).toBe(0);
+    expect(lastSent(sent)).toEqual({
+      type: "embedding_space_reset_response",
+      request_id: "r-reset",
+      success: false,
+      matched: [],
+      removed_spaces: 0,
+      failed_spaces: 0,
+      failed_space_ids: [],
+      nothing_deleted: false,
+      remaining_spaces: 0,
+      current_space_exists: false,
+      requires_rebuild: false,
+      error: SPACE_RESET_EXPECTED_SPACES_REQUIRED,
+    });
+  });
+
+  test("refuses a target that changed since the preview and states both id sets", async () => {
+    const backend: EmbeddingCommandBackend = createEmbeddingCommandBackend({
+      spaceReset: async () => ({
+        ok: true,
+        value: {
+          matched: [
+            { spaceId: "space-a", model: "bge-m3" },
+            { spaceId: "space-b", model: null },
+          ],
+          removed: [],
+          failedSpaceIds: [],
+          remainingSpaces: 2,
+          currentSpaceExists: true,
+          requiresRebuild: false,
+          message:
+            "The stored vector spaces changed since the preview; nothing was deleted.",
+          targetChanged: true,
+          expectedSpaceIds: ["space-a"],
+          currentSpaceIds: ["space-a", "space-b"],
+        },
+      }),
+    });
+    const { sent, socket, send } = harness();
+    await handleEmbeddingSpaceResetCommand(
+      command("all", { confirm: true, expectedSpaces: ["space-a"] }),
+      socket,
+      send,
+      backend,
+    );
+    expect(lastSent(sent)).toEqual({
+      type: "embedding_space_reset_response",
+      request_id: "r-reset",
+      success: false,
+      matched: [
+        { space_id: "space-a", model: "bge-m3" },
+        { space_id: "space-b", model: null },
+      ],
+      removed_spaces: 0,
+      failed_spaces: 0,
+      failed_space_ids: [],
+      nothing_deleted: false,
+      remaining_spaces: 2,
+      current_space_exists: true,
+      requires_rebuild: false,
+      expected_spaces: ["space-a"],
+      current_spaces: ["space-a", "space-b"],
+      error: SPACE_RESET_TARGET_CHANGED,
+    });
+  });
+
+  test("an empty confirmed set stays a stated nothing_deleted", async () => {
+    const backend: EmbeddingCommandBackend = createEmbeddingCommandBackend({
+      spaceReset: async () => ({
+        ok: true,
+        value: {
+          matched: [],
+          removed: [],
+          failedSpaceIds: [],
+          remainingSpaces: 0,
+          currentSpaceExists: false,
+          requiresRebuild: false,
+          message: "No matching vector space found; nothing was deleted.",
+        },
+      }),
+    });
+    const { sent, socket, send } = harness();
+    await handleEmbeddingSpaceResetCommand(
+      command("current", { confirm: true, expectedSpaces: [] }),
+      socket,
+      send,
+      backend,
+    );
+    expect(lastSent(sent)).toMatchObject({
+      type: "embedding_space_reset_response",
+      success: true,
+      matched: [],
+      removed_spaces: 0,
+      nothing_deleted: true,
+    });
+    expect(lastSent(sent)).not.toHaveProperty("requires_confirmation");
   });
 });
