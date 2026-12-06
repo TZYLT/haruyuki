@@ -74,6 +74,8 @@ import { LocalBackend } from "@/backend/local/local-backend";
 import type {
   EmbeddingEndpointProbeInput,
   EmbeddingEndpointProbeResult,
+  EmbeddingResetOptions,
+  EmbeddingResetOutcome,
   EmbeddingResetTarget,
   EmbeddingRuntimeCalibration,
   EmbeddingRuntimePort,
@@ -93,7 +95,10 @@ import type {
   EmbeddingDetachedCommand,
   EmbeddingDetachedSpawner,
 } from "@/cli/helpers/embedding-detached-child";
-import { resetEmbeddingSpaces } from "@/cli/helpers/embedding-runtime-reset";
+import {
+  resetEmbeddingSpaces,
+  resetEmbeddingSpacesWithReceipt,
+} from "@/cli/helpers/embedding-runtime-reset";
 import {
   noteEmbeddingBuildProgress,
   readEmbeddingBuildStatusSnapshot,
@@ -811,6 +816,23 @@ export function createEmbeddingRuntimePort(
       } catch (error) {
         return `Could not delete the vector space: ${getErrorMessage(error)}. Nothing outside the recall root was touched.`;
       }
+    },
+    async resetWithReceipt(
+      scope: EmbeddingRuntimeScope,
+      target: EmbeddingResetTarget,
+      options: EmbeddingResetOptions = {},
+    ): Promise<EmbeddingResetOutcome> {
+      // Resolution errors propagate: the wire handler reports them as a
+      // failure, and the TUI's `reset` keeps its own text receipt.
+      return resetEmbeddingSpacesWithReceipt(
+        {
+          scope,
+          target,
+          settings: settingsOf(deps),
+          root: recallRoot(deps),
+        },
+        options.apply === false ? { apply: false } : {},
+      );
     },
     async configureEndpoint(
       input: EmbeddingEndpointProbeInput,

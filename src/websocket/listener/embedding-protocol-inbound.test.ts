@@ -19,6 +19,7 @@ import {
   isEmbeddingProfilePinCommand,
   isEmbeddingProfileSelectCommand,
   isEmbeddingProfilesListCommand,
+  isEmbeddingSpaceResetCommand,
   isEmbeddingStatusCommand,
 } from "./embedding-protocol-inbound";
 import { parseServerMessage } from "./protocol-inbound";
@@ -38,6 +39,10 @@ function minimalExtra(type: string): Record<string, unknown> {
       return { patch: {} };
     case "embedding_profile_select":
       return { index: 1 };
+    case "embedding_profile_delete":
+      return { scope: "current", confirm: true };
+    case "embedding_space_reset":
+      return { target: "current" };
     case "embedding_profile_pin":
       return { index: 1, pinned: true };
     case "embedding_config_set":
@@ -92,6 +97,11 @@ const COMMANDS: CommandCase[] = [
     name: "embedding_profile_delete",
     type: "embedding_profile_delete",
     guard: isEmbeddingProfileDeleteCommand,
+  },
+  {
+    name: "embedding_space_reset",
+    type: "embedding_space_reset",
+    guard: isEmbeddingSpaceResetCommand,
   },
   {
     name: "embedding_profile_pin",
@@ -372,6 +382,61 @@ describe("embedding optional fields", () => {
   });
 });
 
+describe("embedding_space_reset target validation", () => {
+  test("accepts the three targets and an optional confirm", () => {
+    for (const target of ["current", "model", "all"] as const) {
+      const extra =
+        target === "model"
+          ? { target, model: "bge-m3", confirm: true }
+          : { target };
+      expect(
+        isEmbeddingSpaceResetCommand(frame("embedding_space_reset", extra)),
+        target,
+      ).toBe(true);
+    }
+    expect(
+      isEmbeddingSpaceResetCommand(
+        frame("embedding_space_reset", { target: "current", confirm: false }),
+      ),
+    ).toBe(true);
+  });
+
+  test("requires a non-empty model id for the model target", () => {
+    for (const model of [undefined, "", "   ", 7, null]) {
+      expect(
+        isEmbeddingSpaceResetCommand(
+          frame("embedding_space_reset", { target: "model", model }),
+        ),
+        JSON.stringify(model),
+      ).toBe(false);
+    }
+  });
+
+  test("rejects a model id beside current or all", () => {
+    for (const target of ["current", "all"] as const) {
+      expect(
+        isEmbeddingSpaceResetCommand(
+          frame("embedding_space_reset", { target, model: "bge-m3" }),
+        ),
+        target,
+      ).toBe(false);
+    }
+  });
+
+  test("rejects an unknown target or a non-boolean confirm", () => {
+    expect(
+      isEmbeddingSpaceResetCommand(
+        frame("embedding_space_reset", { target: "index" }),
+      ),
+    ).toBe(false);
+    expect(
+      isEmbeddingSpaceResetCommand(
+        frame("embedding_space_reset", { target: "current", confirm: "yes" }),
+      ),
+    ).toBe(false);
+  });
+});
+
 /**
  * The guards above can all pass while `parseServerMessage` still drops the
  * frame (a family that is not in its OR-chain is invisible to every client),
@@ -384,7 +449,7 @@ describe("embedding commands reach parseServerMessage", () => {
     return typeof type === "string" ? type : null;
   }
 
-  test("each of the fourteen commands survives the inbound OR-chain unchanged", () => {
+  test("each of the fifteen commands survives the inbound OR-chain unchanged", () => {
     for (const command of COMMANDS) {
       expect(
         parsedType(

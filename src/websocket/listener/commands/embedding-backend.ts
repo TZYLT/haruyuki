@@ -38,6 +38,8 @@ import {
   validateEmbeddingSettingsPatch,
 } from "@/cli/app/pages/settings/embedding-settings";
 import type {
+  EmbeddingResetOutcome,
+  EmbeddingResetTarget,
   EmbeddingRuntimePort,
   EmbeddingRuntimeStatus,
 } from "@/cli/commands/embedding-runtime-contract";
@@ -121,6 +123,14 @@ export type EmbeddingProfileDeleteBackendValue = {
   requiresConfirmation?: boolean;
   preview?: string;
 };
+/** One space reset request: the typed target and whether to delete or preview. */
+export type EmbeddingSpaceResetRequest = {
+  target: EmbeddingResetTarget;
+  /** `false` asks for the confirmation preview; the delete never runs. */
+  apply: boolean;
+};
+/** The reset outcome, unchanged: the handler maps it to the wire response. */
+export type EmbeddingSpaceResetBackendValue = EmbeddingResetOutcome;
 export type EmbeddingProfilePinBackendValue = {
   profiles: EmbeddingProfileRow[];
 };
@@ -196,6 +206,10 @@ export interface EmbeddingCommandBackend {
     agentId: string,
     buildId: string | undefined,
   ): Promise<EmbeddingBackendResult<EmbeddingCancelBackendValue>>;
+  spaceReset(
+    agentId: string,
+    request: EmbeddingSpaceResetRequest,
+  ): Promise<EmbeddingBackendResult<EmbeddingSpaceResetBackendValue>>;
   profilesList(
     agentId: string,
   ): Promise<EmbeddingBackendResult<EmbeddingProfilesListBackendValue>>;
@@ -706,6 +720,21 @@ export function createEmbeddingCommandBackend(
           conversationId: null,
         });
         return { ok: true, value: { cancelled: CANCEL_RECEIPT.test(receipt) } };
+      } catch (error) {
+        return failureOf(error);
+      }
+    },
+    async spaceReset(agentId, request) {
+      const resetWithReceipt = runtime.resetWithReceipt;
+      if (resetWithReceipt === undefined) return await unavailable();
+      try {
+        const outcome = await resetWithReceipt.call(
+          runtime,
+          { agentId, conversationId: null },
+          request.target,
+          { apply: request.apply },
+        );
+        return { ok: true, value: outcome };
       } catch (error) {
         return failureOf(error);
       }

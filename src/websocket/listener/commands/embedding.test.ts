@@ -230,6 +230,23 @@ function createFakeBackend(
       calls.push(`cancel:${agentId}:${buildId ?? ""}`);
       return { ok: true, value: { cancelled: true } };
     },
+    spaceReset: async (agentId, request) => {
+      calls.push(
+        `spaceReset:${agentId}:${request.target.kind}:${request.apply}`,
+      );
+      return {
+        ok: true,
+        value: {
+          matched: [],
+          removed: [],
+          failedSpaceIds: [],
+          remainingSpaces: 0,
+          currentSpaceExists: false,
+          requiresRebuild: false,
+          message: "",
+        },
+      };
+    },
     profilesList: async (agentId) => {
       calls.push(`profilesList:${agentId}`);
       return { ok: true, value: { profiles: [] } };
@@ -299,6 +316,13 @@ describe("embedding protocol dispatch", () => {
       cancelCommand(),
       profileDeleteCommand(),
       {
+        type: "embedding_space_reset",
+        request_id: "r-reset",
+        runtime: RUNTIME,
+        target: "all",
+        confirm: true,
+      },
+      {
         type: "embedding_profiles_list",
         request_id: "r-profiles",
         runtime: RUNTIME,
@@ -355,6 +379,7 @@ describe("embedding protocol dispatch", () => {
         "embedding_build_response",
         "embedding_cancel_response",
         "embedding_profile_delete_response",
+        "embedding_space_reset_response",
         "embedding_profiles_list_response",
         "embedding_profile_select_response",
         "embedding_profile_pin_response",

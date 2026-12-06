@@ -666,6 +666,81 @@ describe("production backend", () => {
     });
   });
 
+  test("spaceReset delegates the typed target and preview flag to the runtime port", async () => {
+    const calls: Array<{
+      scope: unknown;
+      target: unknown;
+      options: unknown;
+    }> = [];
+    const h = backendHarness({
+      runtime: {
+        resetWithReceipt: async (scope, target, options) => {
+          calls.push({ scope, target, options });
+          return {
+            matched: [{ spaceId: "space-1", model: "bge-m3" }],
+            removed: [{ spaceId: "space-1", model: "bge-m3" }],
+            failedSpaceIds: [],
+            remainingSpaces: 0,
+            currentSpaceExists: false,
+            requiresRebuild: true,
+            message: "Deleted 1 vector space.",
+          };
+        },
+      },
+    });
+    const preview = await h.buildBackend().spaceReset(AGENT, {
+      target: { kind: "model", model: "bge-m3" },
+      apply: false,
+    });
+    expect(preview.ok).toBe(true);
+    const confirmed = await h.buildBackend().spaceReset(AGENT, {
+      target: { kind: "all" },
+      apply: true,
+    });
+    expect(confirmed.ok).toBe(true);
+    expect(calls).toEqual([
+      {
+        scope: { agentId: AGENT, conversationId: null },
+        target: { kind: "model", model: "bge-m3" },
+        options: { apply: false },
+      },
+      {
+        scope: { agentId: AGENT, conversationId: null },
+        target: { kind: "all" },
+        options: { apply: true },
+      },
+    ]);
+    // A reset is a storage deletion: it writes no settings and starts no build.
+    expect(h.writes).toEqual([]);
+    expect(h.builds).toEqual([]);
+  });
+
+  test("spaceReset answers not_configured when the port has no receipt reset", async () => {
+    const h = backendHarness({ runtime: { reset: async () => "Deleted 1" } });
+    expect(
+      await h.buildBackend().spaceReset(AGENT, {
+        target: { kind: "current" },
+        apply: true,
+      }),
+    ).toEqual({ ok: false, error: EMBEDDING_NOT_CONFIGURED });
+  });
+
+  test("spaceReset maps a thrown resolution error to a typed failure", async () => {
+    const h = backendHarness({
+      runtime: {
+        resetWithReceipt: async () => {
+          throw new Error("endpoint is not configured");
+        },
+      },
+    });
+    expect(
+      await h.buildBackend().spaceReset(AGENT, {
+        target: { kind: "current" },
+        apply: true,
+      }),
+    ).toEqual({ ok: false, error: "endpoint is not configured" });
+  });
+
   test("deviceTest returns the measured snapshot without writing", async () => {
     const h = backendHarness();
     const result = await h.buildBackend().deviceTest(AGENT);

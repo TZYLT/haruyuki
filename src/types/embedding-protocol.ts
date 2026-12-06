@@ -374,6 +374,70 @@ export interface EmbeddingProfileDeleteResponseMessage {
   error?: string;
 }
 
+/** Which stored space(s) `embedding_space_reset` deletes. */
+export type EmbeddingSpaceResetTarget = "current" | "model" | "all";
+
+/** One stored space named in an `embedding_space_reset_response`. */
+export interface EmbeddingSpaceResetFact {
+  /** Space directory name; the same identity the profile list rows carry. */
+  space_id: string;
+  /** Model id recorded by the space, or `null` when it could not be read. */
+  model: string | null;
+}
+
+/**
+ * Delete this agent's stored vector space(s) — the wire face of the TUI's
+ * `/recall embedding reset`.
+ *
+ * `target: "current"` is the space the current settings address,
+ * `target: "all"` is every space stored for the agent, and `target: "model"`
+ * matches spaces by the model id their index recorded. The wire carries no
+ * directory: the agent comes from the runtime scope and a model id is only
+ * compared against stored metadata, never joined into a path.
+ *
+ * A call without `confirm` is a preview: the engine resolves the target and
+ * deletes nothing.
+ */
+export interface EmbeddingSpaceResetCommand {
+  type: "embedding_space_reset";
+  request_id: string;
+  runtime: AgentRuntimeScope;
+  target: EmbeddingSpaceResetTarget;
+  /** Model id to match when `target` is "model"; required then, refused otherwise. */
+  model?: string;
+  /** The destructive call needs this; absent or false asks for the preview. */
+  confirm?: boolean;
+}
+
+export interface EmbeddingSpaceResetResponseMessage {
+  type: "embedding_space_reset_response";
+  request_id: string;
+  success: boolean;
+  /** Every space the target addressed before the call (the preview list). */
+  matched: EmbeddingSpaceResetFact[];
+  /** Spaces this call removed; zero for a preview and for an empty target. */
+  removed_spaces: number;
+  /** Space ids that could not be fully removed; a retry finishes the cleanup. */
+  failed_spaces: number;
+  failed_space_ids: string[];
+  /**
+   * True when the target addressed no stored space. An empty target is stated,
+   * never reported as a successful deletion of nothing.
+   */
+  nothing_deleted: boolean;
+  /** Spaces still stored for this agent after the call. */
+  remaining_spaces: number;
+  /** Whether the space the current settings address still exists. */
+  current_space_exists: boolean;
+  /** True when this call removed that space, so a build is needed to restore it. */
+  requires_rebuild: boolean;
+  /** Preview only: the destructive call needs `confirm: true` to proceed. */
+  requires_confirmation?: boolean;
+  /** Preview only: what a confirmed call would delete, in human words. */
+  preview?: string;
+  error?: string;
+}
+
 /** Pin or unpin one stored space so retention keeps it. */
 export interface EmbeddingProfilePinCommand {
   type: "embedding_profile_pin";
@@ -463,6 +527,7 @@ export type EmbeddingProtocolCommand =
   | EmbeddingProfilesListCommand
   | EmbeddingProfileSelectCommand
   | EmbeddingProfileDeleteCommand
+  | EmbeddingSpaceResetCommand
   | EmbeddingProfilePinCommand
   | EmbeddingConfigGetCommand
   | EmbeddingConfigSetCommand
@@ -479,6 +544,7 @@ export type EmbeddingProtocolResponseMessage =
   | EmbeddingProfilesListResponseMessage
   | EmbeddingProfileSelectResponseMessage
   | EmbeddingProfileDeleteResponseMessage
+  | EmbeddingSpaceResetResponseMessage
   | EmbeddingProfilePinResponseMessage
   | EmbeddingConfigGetResponseMessage
   | EmbeddingConfigSetResponseMessage

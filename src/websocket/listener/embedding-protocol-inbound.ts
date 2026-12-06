@@ -13,6 +13,7 @@ import type {
   EmbeddingProfilePinCommand,
   EmbeddingProfileSelectCommand,
   EmbeddingProfilesListCommand,
+  EmbeddingSpaceResetCommand,
   EmbeddingStatusCommand,
 } from "@/types/embedding-protocol";
 import type { AgentRuntimeScope } from "@/types/runtime-scope";
@@ -32,6 +33,7 @@ const GPU_ROLES = ["auto", "off", "index-only"] as const;
 const QUANTIZATIONS = ["float32", "int8"] as const;
 const BUILD_MODES = ["incremental", "full"] as const;
 const DELETE_SCOPES = ["current", "all", "model"] as const;
+const RESET_TARGETS = ["current", "model", "all"] as const;
 
 type EmbeddingEnvelope = Record<string, unknown> & {
   type: string;
@@ -236,6 +238,24 @@ export function isEmbeddingProfileDeleteCommand(
     return false;
   }
   return true;
+}
+
+export function isEmbeddingSpaceResetCommand(
+  value: unknown,
+): value is EmbeddingSpaceResetCommand {
+  if (!hasEmbeddingEnvelope(value, "embedding_space_reset")) return false;
+  if (!isOneOf(value.target, RESET_TARGETS)) return false;
+  if (value.confirm !== undefined && typeof value.confirm !== "boolean") {
+    return false;
+  }
+  if (value.target === "model") {
+    // The model id is compared against stored metadata, never used as a path;
+    // an empty value can therefore never match and is refused up front.
+    return typeof value.model === "string" && value.model.trim().length > 0;
+  }
+  // The terminal's parser also refuses --all/--model together; keep the two
+  // spellings of the same rule aligned instead of silently ignoring the field.
+  return value.model === undefined;
 }
 
 export function isEmbeddingProfilePinCommand(

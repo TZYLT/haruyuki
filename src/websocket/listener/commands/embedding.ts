@@ -19,6 +19,7 @@ import type {
   EmbeddingProfilePinCommand,
   EmbeddingProfileSelectCommand,
   EmbeddingProfilesListCommand,
+  EmbeddingSpaceResetCommand,
   EmbeddingStatusCommand,
   EmbeddingStatusResponseMessage,
 } from "@/types/embedding-protocol";
@@ -38,6 +39,7 @@ import {
   isEmbeddingProfilePinCommand,
   isEmbeddingProfileSelectCommand,
   isEmbeddingProfilesListCommand,
+  isEmbeddingSpaceResetCommand,
   isEmbeddingStatusCommand,
 } from "@/websocket/listener/embedding-protocol-inbound";
 import {
@@ -59,12 +61,13 @@ import {
   handleEmbeddingProfileSelectCommand,
   handleEmbeddingProfilesListCommand,
 } from "./embedding-profile-handlers";
+import { handleEmbeddingSpaceResetCommand } from "./embedding-space-reset-handler";
 import type { RunDetachedListenerTask, SafeSocketSend } from "./types";
 
 /**
  * R-26 embedding protocol handlers (D2, 48-2 §4.9).
  *
- * The eight commands are thin protocol adapters: they validate the payload,
+ * The family commands are thin protocol adapters: they validate the payload,
  * delegate to a narrow `EmbeddingCommandBackend`, and answer with the frozen
  * D1 response shapes. No handler touches settings, the secrets store or the
  * build runner directly — the production backend in `./embedding-backend`
@@ -109,6 +112,8 @@ export type {
   EmbeddingProfileSelectBackendValue,
   EmbeddingProfileSelector,
   EmbeddingProfilesListBackendValue,
+  EmbeddingSpaceResetBackendValue,
+  EmbeddingSpaceResetRequest,
   EmbeddingStatusBackendResult,
 } from "./embedding-backend";
 // The backend contract and the production adapter live in their own module
@@ -132,6 +137,7 @@ type EmbeddingProtocolCommand =
   | EmbeddingProfilesListCommand
   | EmbeddingProfileSelectCommand
   | EmbeddingProfileDeleteCommand
+  | EmbeddingSpaceResetCommand
   | EmbeddingProfilePinCommand
   | EmbeddingConfigGetCommand
   | EmbeddingConfigSetCommand
@@ -539,6 +545,14 @@ async function handleEmbeddingProtocolRequest(
         backend,
       );
       return;
+    case "embedding_space_reset":
+      await handleEmbeddingSpaceResetCommand(
+        command,
+        socket,
+        safeSocketSend,
+        backend,
+      );
+      return;
     case "embedding_profile_pin":
       await handleEmbeddingProfilePinCommand(
         command,
@@ -604,6 +618,7 @@ export function handleEmbeddingProtocolCommand(
     !isEmbeddingProfilesListCommand(parsed) &&
     !isEmbeddingProfileSelectCommand(parsed) &&
     !isEmbeddingProfileDeleteCommand(parsed) &&
+    !isEmbeddingSpaceResetCommand(parsed) &&
     !isEmbeddingProfilePinCommand(parsed) &&
     !isEmbeddingConfigGetCommand(parsed) &&
     !isEmbeddingConfigSetCommand(parsed) &&

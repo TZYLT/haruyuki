@@ -25,7 +25,7 @@
  *   real `parseServerMessage` and must come back as itself, not `null` (the
  *   "unknown message" branch) and not the `__invalid_input` fallback.
  *
- * No exemptions: all 127 discriminants have a constructible minimal
+ * No exemptions: all 128 discriminants have a constructible minimal
  * payload. Commands that need a nested body say so in `PAYLOAD_OVERRIDES`;
  * nothing here needs a provider call or a live backend, because guards are pure.
  *
@@ -178,6 +178,7 @@ const COVERED = {
   embedding_profiles_list: true,
   embedding_profile_select: true,
   embedding_profile_delete: true,
+  embedding_space_reset: true,
   embedding_profile_pin: true,
   embedding_config_get: true,
   embedding_config_set: true,
@@ -249,6 +250,7 @@ const PAYLOAD_OVERRIDES: Partial<
     args: { prompt: "c11-prompt", description: "c11-description" },
   },
   embedding_profile_select: { index: 1 },
+  embedding_space_reset: { target: "current" },
   embedding_profile_pin: { pinned: true, index: 1 },
   embedding_config_set: { key: "c11-key", value: "c11-value" },
   channel_accounts_list: { channel_id: "slack" },

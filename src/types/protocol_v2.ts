@@ -2633,6 +2633,7 @@ export type WsProtocolCommand =
   | EmbeddingProtocol.EmbeddingProfilesListCommand
   | EmbeddingProtocol.EmbeddingProfileSelectCommand
   | EmbeddingProtocol.EmbeddingProfileDeleteCommand
+  | EmbeddingProtocol.EmbeddingSpaceResetCommand
   | EmbeddingProtocol.EmbeddingProfilePinCommand
   | EmbeddingProtocol.EmbeddingConfigGetCommand
   | EmbeddingProtocol.EmbeddingConfigSetCommand
@@ -2788,6 +2789,7 @@ export type WsProtocolMessage =
   | EmbeddingProtocol.EmbeddingProfilesListResponseMessage
   | EmbeddingProtocol.EmbeddingProfileSelectResponseMessage
   | EmbeddingProtocol.EmbeddingProfileDeleteResponseMessage
+  | EmbeddingProtocol.EmbeddingSpaceResetResponseMessage
   | EmbeddingProtocol.EmbeddingProfilePinResponseMessage
   | EmbeddingProtocol.EmbeddingConfigGetResponseMessage
   | EmbeddingProtocol.EmbeddingConfigSetResponseMessage

@@ -792,6 +792,13 @@ describe("embedding family helpers", () => {
           }),
       },
       {
+        name: "embeddingSpaceReset",
+        expectedType: "embedding_space_reset",
+        responseType: "embedding_space_reset_response",
+        invoke: (client) =>
+          client.embeddingSpaceReset({ runtime, target: "all", confirm: true }),
+      },
+      {
         name: "embeddingProfilePin",
         expectedType: "embedding_profile_pin",
         responseType: "embedding_profile_pin_response",
@@ -931,6 +938,7 @@ const FAMILY_COMMAND_DISCRIMINANTS = [
   "embedding_profiles_list",
   "embedding_profile_select",
   "embedding_profile_delete",
+  "embedding_space_reset",
   "embedding_profile_pin",
   "embedding_config_get",
   "embedding_config_set",

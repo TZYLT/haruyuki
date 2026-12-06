@@ -32,6 +32,44 @@ export type EmbeddingResetTarget =
   | { kind: "all" }
   | { kind: "model"; model: string };
 
+/** One stored space a reset names in its receipt. */
+export interface EmbeddingResetSpaceFact {
+  /** The space directory name; the same identity `embedding_profiles_list` rows carry. */
+  spaceId: string;
+  /** The model id the space's newest readable unit recorded, or `null`. */
+  model: string | null;
+}
+
+/**
+ * The structured result of one reset.
+ *
+ * The TUI renders {@link message}; the wire maps the facts so a confirmation or
+ * readback surface can say what was deleted, how many, and what remains instead
+ * of parsing a human receipt.
+ */
+export interface EmbeddingResetOutcome {
+  /** Existing spaces the target addressed before the call. */
+  matched: EmbeddingResetSpaceFact[];
+  /** Spaces this call removed completely. */
+  removed: EmbeddingResetSpaceFact[];
+  /** Space ids that could not be fully removed; a retry finishes the cleanup. */
+  failedSpaceIds: string[];
+  /** Spaces still on disk for this agent after the call. */
+  remainingSpaces: number;
+  /** Whether the space the current settings address still exists. */
+  currentSpaceExists: boolean;
+  /** True when this call removed the space the current settings address. */
+  requiresRebuild: boolean;
+  /** Human-readable receipt; the TUI prints it verbatim. */
+  message: string;
+}
+
+/** How one reset runs. */
+export interface EmbeddingResetOptions {
+  /** Delete (the default) or only resolve the target for a confirmation preview. */
+  readonly apply?: boolean;
+}
+
 /** Build progress as the status face paints it. */
 export interface EmbeddingRuntimeBuildProgress {
   state: EmbeddingBuildState;
@@ -143,6 +181,16 @@ export interface EmbeddingRuntimePort {
     scope: EmbeddingRuntimeScope,
     target: EmbeddingResetTarget,
   ): Promise<string>;
+  /**
+   * The same reset as {@link reset}, returning the facts a confirmation and
+   * readback surface needs instead of one formatted receipt. `apply: false`
+   * resolves the target without deleting anything.
+   */
+  resetWithReceipt?(
+    scope: EmbeddingRuntimeScope,
+    target: EmbeddingResetTarget,
+    options?: EmbeddingResetOptions,
+  ): Promise<EmbeddingResetOutcome>;
   configureEndpoint?(
     input: EmbeddingEndpointProbeInput,
   ): Promise<EmbeddingEndpointProbeResult>;

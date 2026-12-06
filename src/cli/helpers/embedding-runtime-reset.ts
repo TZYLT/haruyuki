@@ -14,11 +14,16 @@
  * recall), then remove the unit indexes, then the now-empty space directory. A
  * partial failure is reported and the next reset finishes the cleanup.
  *
+ * Two faces share one implementation: {@link resetEmbeddingSpaces} returns the
+ * formatted receipt the TUI prints, and {@link resetEmbeddingSpacesWithReceipt}
+ * returns the same facts structured for the app-server wire. A caller that only
+ * wants a preview (`apply: false`) resolves the target and deletes nothing.
+ *
  * Layer: `cli/helpers/`. Imports `backend/local/` and the command contract.
  */
 
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
 import {
   EMBEDDING_INDEX_FILE_NAMES,
   EMBEDDING_MEMORY_DIR_NAME,
@@ -32,6 +37,8 @@ import {
 } from "@/backend/local/embedding-space";
 import { listEmbeddingSpaceUnitKeys } from "@/backend/local/embedding-space-units";
 import type {
+  EmbeddingResetOutcome,
+  EmbeddingResetSpaceFact,
   EmbeddingResetTarget,
   EmbeddingRuntimeScope,
 } from "@/cli/commands/embedding-runtime-contract";
@@ -50,27 +57,84 @@ export interface ResetEmbeddingSpacesInput {
   readonly root: string;
 }
 
+/** How one reset runs. */
+export interface ResetEmbeddingSpacesOptions {
+  /** Delete (the default) or only resolve the target for a confirmation preview. */
+  readonly apply?: boolean;
+  /**
+   * Test seam for the partial-failure branch: what removes one space directory.
+   * Production passes nothing and the fs remover below is used.
+   */
+  readonly removeSpaceDir?: (spaceDir: string) => boolean;
+}
+
 /**
  * Delete the spaces the requested target names and return the user-facing
  * receipt. Never throws for a missing target; an IO failure is reported in the
  * receipt (the caller still catches unexpected errors).
  */
 export function resetEmbeddingSpaces(input: ResetEmbeddingSpacesInput): string {
-  const { scope, target, settings, root } = input;
-  // Only existing, validated dirs count: a reset before the first build must
-  // say "nothing was deleted".
-  const candidates = resolveResetTargets(input).filter(
+  return resetEmbeddingSpacesWithReceipt(input).message;
+}
+
+/**
+ * The same reset, with the facts a confirmation/readback surface needs.
+ *
+ * Resolution runs before anything is deleted, and it runs for every target: the
+ * `current` target needs the resolved directory and `model`/`all` report it as
+ * the resulting state. Settings that cannot resolve (for example an endpoint
+ * backend with no endpoint) therefore fail before anything is touched.
+ */
+export function resetEmbeddingSpacesWithReceipt(
+  input: ResetEmbeddingSpacesInput,
+  options: ResetEmbeddingSpacesOptions = {},
+): EmbeddingResetOutcome {
+  const { scope, target, root } = input;
+  const apply = options.apply !== false;
+  const removeSpaceDir = options.removeSpaceDir ?? deleteSpaceDir;
+  const currentSpaceDir = resolveEmbeddingSpace(scope.agentId, input.settings, {
+    root,
+  }).spaceDir;
+  const currentSpaceExisted = existsSync(currentSpaceDir);
+  const candidates = resolveResetTargets(input, currentSpaceDir).filter(
     (spaceDir) =>
       isSpaceDirInsideRoot(spaceDir, root, scope.agentId) &&
       existsSync(spaceDir),
   );
-  let removed = 0;
-  let failed = 0;
-  for (const spaceDir of candidates) {
-    if (deleteSpaceDir(spaceDir)) removed += 1;
-    else failed += 1;
+  const matched = candidates.map(factOfSpace);
+  const removed: EmbeddingResetSpaceFact[] = [];
+  const failedSpaceIds: string[] = [];
+  if (apply) {
+    for (let index = 0; index < candidates.length; index += 1) {
+      const spaceDir = candidates[index];
+      const fact = matched[index];
+      if (spaceDir === undefined || fact === undefined) continue;
+      if (removeSpaceDir(spaceDir)) {
+        removed.push(fact);
+      } else {
+        failedSpaceIds.push(fact.spaceId);
+      }
+    }
   }
-  return resetReceipt(scope, target, removed, failed, root, settings);
+  const currentSpaceExists = existsSync(currentSpaceDir);
+  return {
+    matched,
+    removed,
+    failedSpaceIds,
+    remainingSpaces: listEmbeddingSpaceDirs(scope.agentId, { root }).length,
+    currentSpaceExists,
+    requiresRebuild: currentSpaceExisted && !currentSpaceExists,
+    message: apply
+      ? resetReceipt(
+          scope,
+          target,
+          removed.length,
+          failedSpaceIds.length,
+          root,
+          input.settings,
+        )
+      : previewReceipt(target, input.settings, matched.length),
+  };
 }
 
 /** A space directory this module may remove: exactly `<root>/<agent>/<space>`. */
@@ -84,6 +148,11 @@ export function isSpaceDirInsideRoot(
   if (spaceId === EMBEDDING_MEMORY_DIR_NAME) return false;
   const expected = join(resolve(root), agentId, spaceId);
   return resolve(spaceDir) === expected;
+}
+
+/** The receipt fact for one stored space: its id and the model it recorded. */
+function factOfSpace(spaceDir: string): EmbeddingResetSpaceFact {
+  return { spaceId: basename(spaceDir), model: readSpaceModelId(spaceDir) };
 }
 
 /** The `modelId` recorded by the newest readable unit of one space. */
@@ -117,10 +186,12 @@ function readSpaceModelId(spaceDir: string): string | null {
   return null;
 }
 
-function resolveResetTargets(input: ResetEmbeddingSpacesInput): string[] {
-  const { scope, target, settings, root } = input;
-  const current = resolveEmbeddingSpace(scope.agentId, settings, { root });
-  if (target.kind === "current") return [current.spaceDir];
+function resolveResetTargets(
+  input: ResetEmbeddingSpacesInput,
+  currentSpaceDir: string,
+): string[] {
+  const { scope, target, root } = input;
+  if (target.kind === "current") return [currentSpaceDir];
   const spaces = listEmbeddingSpaceDirs(scope.agentId, { root });
   if (target.kind === "all") return spaces.map((space) => space.spaceDir);
   const wanted = target.model.trim();
@@ -169,6 +240,23 @@ function resetReceipt(
     );
   }
   return lines.join("\n");
+}
+
+/** The confirmation preview: what a confirmed call would delete, and nothing else. */
+function previewReceipt(
+  target: EmbeddingResetTarget,
+  settings: ResolvedEmbeddingSettings,
+  matched: number,
+): string {
+  const what = describeTarget(target, settings);
+  if (matched === 0) {
+    return `No matching vector space found for ${what}; there is nothing to delete.`;
+  }
+  return [
+    `Would delete ${matched} vector space${matched === 1 ? "" : "s"} (${what}).`,
+    "Transcripts, memory files and settings are untouched.",
+    "Nothing was deleted. Run the reset again with confirm to delete them.",
+  ].join("\n");
 }
 
 function describeTarget(

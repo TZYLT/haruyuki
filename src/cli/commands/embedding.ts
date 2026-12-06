@@ -90,6 +90,9 @@ import type {
 export type {
   EmbeddingEndpointProbeInput,
   EmbeddingEndpointProbeResult,
+  EmbeddingResetOptions,
+  EmbeddingResetOutcome,
+  EmbeddingResetSpaceFact,
   EmbeddingResetTarget,
   EmbeddingRuntimeBuildOptions,
   EmbeddingRuntimeBuildProgress,

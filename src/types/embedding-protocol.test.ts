@@ -139,6 +139,14 @@ const commands: EmbeddingProtocolCommand[] = [
     confirm: true,
   },
   {
+    type: "embedding_space_reset",
+    request_id: "req-reset",
+    runtime,
+    target: "model",
+    model: "bge-m3",
+    confirm: true,
+  },
+  {
     type: "embedding_profile_pin",
     request_id: "req-pin",
     runtime,
@@ -238,6 +246,19 @@ const responses: EmbeddingProtocolResponseMessage[] = [
     requires_rebuild: true,
   },
   {
+    type: "embedding_space_reset_response",
+    request_id: "req-reset",
+    success: true,
+    matched: [{ space_id: "space-1", model: "bge-m3" }],
+    removed_spaces: 1,
+    failed_spaces: 0,
+    failed_space_ids: [],
+    nothing_deleted: false,
+    remaining_spaces: 0,
+    current_space_exists: false,
+    requires_rebuild: true,
+  },
+  {
     type: "embedding_profile_pin_response",
     request_id: "req-pin",
     success: true,
@@ -282,7 +303,7 @@ const responses: EmbeddingProtocolResponseMessage[] = [
 
 describe("embedding protocol commands", () => {
   test("every command carries its discriminant and a non-empty request id", () => {
-    expect(new Set(commands.map((command) => command.type)).size).toBe(14);
+    expect(new Set(commands.map((command) => command.type)).size).toBe(15);
     for (const command of commands) {
       expect(command.type).toStartWith("embedding_");
       expect(command.request_id.length).toBeGreaterThan(0);
@@ -300,7 +321,7 @@ describe("embedding protocol commands", () => {
 describe("embedding protocol responses", () => {
   test("every response correlates on its request id", () => {
     const responseTypes = responses.map((response) => response.type);
-    expect(new Set(responseTypes).size).toBe(14);
+    expect(new Set(responseTypes).size).toBe(15);
     for (const expectedType of [
       "embedding_status_response",
       "embedding_connect_response",
@@ -311,6 +332,7 @@ describe("embedding protocol responses", () => {
       "embedding_profiles_list_response",
       "embedding_profile_select_response",
       "embedding_profile_delete_response",
+      "embedding_space_reset_response",
       "embedding_profile_pin_response",
       "embedding_config_get_response",
       "embedding_config_set_response",

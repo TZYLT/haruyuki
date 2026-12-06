@@ -83,6 +83,8 @@ import type {
   EmbeddingProfileSelectResponseMessage,
   EmbeddingProfilesListCommand,
   EmbeddingProfilesListResponseMessage,
+  EmbeddingSpaceResetCommand,
+  EmbeddingSpaceResetResponseMessage,
   EmbeddingStatusCommand,
   EmbeddingStatusResponseMessage,
   GetDreamSettingsCommand,
@@ -218,6 +220,7 @@ const FAMILY_COMMAND_TYPES: ReadonlySet<string> = new Set([
   "embedding_profiles_list",
   "embedding_profile_select",
   "embedding_profile_delete",
+  "embedding_space_reset",
   "embedding_profile_pin",
   "embedding_config_get",
   "embedding_config_set",
@@ -742,6 +745,17 @@ export abstract class AppServerClientFamilies {
     return this.requestFamilyCommand<EmbeddingDeviceTestResponseMessage>(
       { type: "embedding_device_test", ...command },
       "embedding_device_test_response",
+      options,
+    );
+  }
+
+  embeddingSpaceReset(
+    command: AppServerFamilyCommandBody<EmbeddingSpaceResetCommand>,
+    options: AppServerFamilyCommandOptions<EmbeddingSpaceResetResponseMessage> = {},
+  ): Promise<EmbeddingSpaceResetResponseMessage> {
+    return this.requestFamilyCommand<EmbeddingSpaceResetResponseMessage>(
+      { type: "embedding_space_reset", ...command },
+      "embedding_space_reset_response",
       options,
     );
   }

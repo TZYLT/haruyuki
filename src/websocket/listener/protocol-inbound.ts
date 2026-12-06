@@ -153,6 +153,7 @@ import {
   isEmbeddingProfilePinCommand,
   isEmbeddingProfileSelectCommand,
   isEmbeddingProfilesListCommand,
+  isEmbeddingSpaceResetCommand,
   isEmbeddingStatusCommand,
 } from "./embedding-protocol-inbound";
 import {
@@ -2187,6 +2188,7 @@ export function parseServerMessage(
       isEmbeddingProfilesListCommand(parsed) ||
       isEmbeddingProfileSelectCommand(parsed) ||
       isEmbeddingProfileDeleteCommand(parsed) ||
+      isEmbeddingSpaceResetCommand(parsed) ||
       isEmbeddingProfilePinCommand(parsed) ||
       isEmbeddingConfigGetCommand(parsed) ||
       isEmbeddingConfigSetCommand(parsed) ||
