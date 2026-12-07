@@ -8,13 +8,17 @@
 > **版本号谱系说明**：本 fork 早期使用 `0.35.0-better` … `0.36.2-better` 命名；分家后**重起为 `0.1.0`**（见 `0.1.0` 条目）。
 > 因此语义化排序上 `0.36.x-better` 早于 `0.1.0`，这是**刻意的重编号**，不是版本回退。
 
-## [0.7.0] - 2026-11-16
+## [0.7.0] - 2026-12-07
 
 > 0.7.0 是 **上下游同步版本**：把下游桌面协议（P-02…P-09 与 N-01）和上游
 > `letta-code` `v0.34.2`→`0.34.56` 里决定回填的能力一次装完，同时收一封**安全批**与
 > **稳定性批**。**不发布 0.6.1**——安全项随本版发出。渠道组（U-15）本版裁掉；
 > Cursor worker 单列 0.7.1。`@earendil-works/pi-ai` 跨大版本升到 **1.5.2**，
 > 模型目录与 provider 适配面按新版本重建。
+>
+> 同版补齐 **app-server 协议族扩容**（hooks、MCP 服务器、memfs 维护、记忆远端、召回构建、
+> workflow 运行列表、话题索引、向量空间重置、梦游预算与清理），并把定时运行的档位锁与
+> mod 命令回执并入本版。
 
 ### 新增
 
@@ -79,6 +83,35 @@
 - **agent-free 会话可被协议命名**：会话列表为 agent-free 行补 `execution_agent_id`
   （`agent-free:<会话 id>`），`agent_id` 公开值仍为 null。`context_pending`/`topic_list` 据此校验
   客户端给的 agent：等于执行 agent 才放行，异名回稳定的 not-found。
+- **app-server 协议族扩容**
+  - `hooks_config_get` / `hooks_config_set`：按 `scope`（`user` / `project` /
+    `project-local`）读写 hooks 层；请求只给 scope 不给路径，避免把写入指向别的目录。
+  - `mcp_servers_get` / `mcp_servers_set`：读、替换单个 agent 的本地 MCP 服务器列表，
+    校验、持久化与读回都在引擎侧；`env` / `headers` 按存储原样返回（与 `secret_list` 同口径）。
+  - `disable_memfs` / `sync_memfs` / `reset_memfs`：关闭只翻 per-agent 设置（文件与 git 历史留盘，
+    回执列出因此拒绝的运行）；同步校验并（缺失时）创建本地仓库、报告位置，不联网；重置先备份
+    并校验副本，再重建。
+  - `memory_remote_set` / `memory_remote_unset` / `memory_remote_status` / `memory_remote_push`：
+    记忆仓库的可选额外 git remote，per-agent，输出统一脱敏。
+  - `recall_build` / `recall_now`：后台重建召回索引，以及「这条查询会召回什么」的只读试跑
+    （结构化结果，替代 TUI 的预格式化文本）。
+  - `workflow_executions_list`：按会话列出仍在保留窗口内的 workflow 运行；`retention_ms`
+    让客户端区分「从未运行」与「运行过但已过期」。
+  - `topic_index`：agent 级的派生话题索引（`/topic list --all` 的线上形态），只读、不复述
+    hidden 会话，并标出锚点是否已被压缩掉。
+  - `embedding_space_reset`：按 `current` / `model` / `all` 删除已存的向量空间；不带 `confirm`
+    只做预览，带 `confirm` 时必须带 `expected_spaces`，集合在删除时重算、不一致整条拒绝且不删。
+  - `dream_notes_clear`：一次原子清空梦游笔记队列（单次临时文件 + rename，不暴露半清状态）；
+    `dream_run` 接受单次运行的 `budget`（token），与设置层同上限。
+  - `cron_trigger` 回执带 `run_id`：客户端可据此跟随这次触发产生的运行；即使
+    `success: false`，只要引擎写过运行记录也带 `run_id`。
+- **`device_status.permission_mode_locked`**（可选布尔）：scoped 状态里始终出现，定时运行
+  持有该会话档位期间为 `true`。锁窗口为「运行入队前 → 运行 `finally`」，两端各推一次
+  `update_device_status`。
+- **稳定拒绝标记 `error_code: "permission_mode_locked"`**：`change_device_state` 只拒
+  `mode`（同一条命令里的 `cwd` 照常生效），以 `loop_error.error_code` 作答；
+  `runtime_start` 不整条失败，回 `success: true` + `mode_applied: false` +
+  `permission_mode_locked: true` + `error_code`。请求里没有 `mode` 时三个字段都不出现。
 
 ### 变更
 
@@ -95,6 +128,18 @@
 - **审批恢复读取后端失败不再当作「没有待批」**：失败会向上抛出，不会被静默当已解决；后停审批恢复的读
   失败终结该轮，而不是用空拒绝理由继续发送。
 - **Node 运行下限**：`^22.23.4 || ^24.22.1 || ^26.12.1`（`.node-version` 固定 22.23.4）。
+- 回合级权限档绑定不设条数上限：`bind` 在回合开始处同步取走、在 dispatch 的 `finally`
+  释放，最多只有正在派发的批次在表中；超限清表会把定时回合**悄悄退回用户档位**。
+- `FAIL_CLOSED_PERMISSION_TIER` 从 `src/cron/task-run.ts` 迁到依赖更少的
+  `src/cron/cron-types.ts`（`task-run.ts` 原样再导出，调用方不变），让 listener 无需
+  引入 task-run 的后端依赖。
+- `permission-mode.ts` 里 `unattended` 的注释改为「由回合级 detached 状态承载，运行不再
+  写存储状态」；`ConversationPermissionModeState` 的注释补充「无存条目的读取是会话默认档
+  回退，不是保留的档位」。
+- **规模基线按「接线例外」上调**（可选字段接线，行为在新模块）：`src/types/protocol_v2.ts`
+  2742 → 2812（协议族 union 与 `DeviceStatus.permission_mode_locked?`）、
+  `src/websocket/listener/protocol-inbound.ts` 2188 → 2232（family 守卫接入 OR-chain）、
+  `src/websocket/listener/protocol-outbound.ts` 999 → 1001（scoped 状态投影），后者首次进入基线。
 
 ### 修复
 
@@ -117,6 +162,32 @@
 - **agent 变量不得覆盖保留环境名**：`PATH`/`LD_PRELOAD`/`NODE_OPTIONS`/harness 自身开关等被忽略，
   防止变量文件劫持子进程可执行文件解析或沙箱开关。
 - **notes 队列原子重写**：删除「rename 失败就整文件覆盖」的降级，避免崩溃留下截断队列。
+- **为 app-server mod 命令提供请求回执**：执行结果带原 `request_id` 只回给发起连接；
+  注入 prompt 的成功回执表示会话已接收该回合，后续结果仍通过消息流传递。客户端可从
+  `app_server_info.capabilities.mod_command_receipts` 判断是否支持该回执。
+- **定时运行的档位不再改写会话偏好**：`prompt` 任务的权限档改为**回合级**状态
+  （`src/websocket/listener/scheduled-turn-permission.ts`），不再写
+  `permissionModeByConversation`，也不再靠 compare-and-restore 归还。修掉三类静默丢失：
+  档位等于会话默认档时回合结束的 prune 会**删掉**用户条目；档位不等于默认档时该档会被
+  **写进** `remote-settings.json`；用户写入与运行档位相同时恢复会**覆盖**用户选择。
+  回放、取消、完成都不再触碰用户偏好；权限规则仍只读。
+- **已出队但运行被取消的定时项不回落到用户档位**：队列项被消费进批次、运行在回合开始前
+  结束（取消/超时）时，该回合按 fail-closed 档 `standard` + `unattended` 执行，而不是
+  继承用户偏好——没人看着，不能变得更宽，也不能弹审批。同一批里「有活的运行 + 有失主项」
+  时按更严者取（`standard` 起），不会让 `unrestricted` 的运行把孤儿项带上宽档。
+- **定时回合内的审批恢复不再读用户偏好**：`send.ts` 的发送前恢复与 `recovery.ts` 的
+  审批恢复原本各自 `getOrCreateConversationPermissionModeStateRef` 取用户档位；现在都走
+  `getTurnPermissionState`，即该回合真正在用的状态，所以恢复出的审批不会被当成交互式回合处理。
+- **`runtime_start` 回执里的锁是决策时刻的快照**：此前决定档位后构造回执时又读了一次实时锁，
+  若运行恰在 `wait_for_replay` 等 await 期间开始或结束，回执会自相矛盾；现在锁在决策处只取
+  一次并随决定返回，`device_status` 仍是实时权威。
+- **派发在 take 之后、回合 try 之前抛错时不再泄漏回合状态**：派发的 `finally` 按**属主
+  （batchId）**只释放自己那一次激活，既盖住这个窗口，也不会误清更新的回合。
+- **锁发布是原子的**：注册成功但状态推送抛错时回滚注册并重抛（运行不启动）；解锁推送失败
+  也必须先清锁、且不掩盖运行自身错误。
+- **`set_dream_settings` 的非法帧现在作答而不是丢弃**：守卫曾整包校验，`silenceMinutes: -1`
+  或非法 `scope` 的帧根本到不了 `parseServerMessage` 的 OR-chain，客户端只能等超时；现在
+  这类帧进入 family 处理器，按全有或全无的规则回一个带原因的失败。
 
 ### 已知限制
 
@@ -127,6 +198,7 @@
 - **`workflow` 脚本的同步死循环**没有超时（`while(true){}` 会占住线程），加超时需先做设计裁定。
 - **`SendAgentMessage` 跨进程运行中不承诺**（只保证同进程队列与下一轮 notes）；外部 worker 目标不支持。
 - **MSIX 真机验收**需先安装 PowerShell 7，登记为用户动作。
+- **`recall_build` 没有取消线**：客户端停止等待即可，重复调用本来就会重新灌入；没有取消语义是刻意的。
 
 ## [0.6.0] - 2026-11-06
 
